@@ -1017,7 +1017,10 @@ function jobModal(title) {
 async function pollJob() {
   const J = S.job;
   try {
-    const j = await api(`/api/job?since=${J.n}&cs=${J.cs}`);
+    // งานที่ล้มเหลวมีช่อง error ในผลลัพธ์ จึงอ่านเองไม่ผ่าน api() (ซึ่งจะโยน error แล้วหน้าจอค้าง)
+    const jr = await fetch(`/api/job?since=${J.n}&cs=${J.cs}`, { headers: { "X-Token": TOKEN } });
+    if (!jr.ok) throw new Error("HTTP " + jr.status);
+    const j = await jr.json();
     J.n = j.n; J.cs = j.cn;
     if (j.log.length) J.text += j.log.join("\n") + "\n";
     const log = $("#jobLog");
@@ -1045,7 +1048,10 @@ async function pollJob() {
         pb.classList.remove("hidden");
         pb.onclick = () => api("/api/play", { path: j.result.play }).then(() => toast("เปิดเกมแล้ว", "ok")).catch((e) => toast(e.message, "err"));
       }
-      if (j.error) toast("ผิดพลาด: " + j.error, "err", 9000);
+      if (j.error) {
+        toast("ผิดพลาด: " + j.error, "err", 9000);
+        if ($("#jobOk")) $("#jobOk").textContent = "ปิด (มีข้อผิดพลาด ดู log ด้านบน)";
+      }
       else if (j.issues && j.issues.length) toast(`${J.title}: มีปัญหา ${j.issues.length} จุด ดูรายงานได้ที่เมนู ⋯ > รายงานปัญหาการแปล`, "err", 9000);
       else if ($("#modal").classList.contains("hidden")) toast(J.title + " เสร็จแล้ว", "ok");
       return;

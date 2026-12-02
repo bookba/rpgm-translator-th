@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 IS_WIN = os.name == "nt"
 
 STATE = {

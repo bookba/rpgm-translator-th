@@ -289,7 +289,10 @@ def apply_json(data, edits: list[tuple[dict, str]], fit_cfg: dict | None = None,
         if t == "field":
             if fit_cfg and loc["path"] and loc["path"][-1] in ("description", "profile"):
                 m = fit.Metrics(fit_cfg["font_size"], fit_cfg["outline"])
-                lines = fit.fit_lines(new, fit_cfg["w_scroll"] * fit.SAFETY, m)
+                try:
+                    lines = fit.fit_lines(new, fit_cfg["w_scroll"] * fit.SAFETY, m)
+                except Exception:  # noqa: BLE001
+                    lines = new.split("\n")
                 if len(lines) != len(new.split("\n")):
                     stats["wrapped"] += 1
                 new = "\n".join(lines)
@@ -334,7 +337,11 @@ def apply_json(data, edits: list[tuple[dict, str]], fit_cfg: dict | None = None,
         head = lst[i - 1] if i > 0 and lst[i - 1].get("code") == 101 and loc["code"] == 401 else None
         if fit_cfg:
             face = bool(head and head["parameters"] and head["parameters"][0]) if head else False
-            boxes = fit.fit_msg_for(fit_cfg, new, face, scroll=loc["code"] == 405)
+            try:
+                boxes = fit.fit_msg_for(fit_cfg, new, face, scroll=loc["code"] == 405)
+            except Exception:  # noqa: BLE001  จัดไม่ได้ ใช้ข้อความตามที่แปลไว้
+                stats["fit_errors"] = stats.get("fit_errors", 0) + 1
+                boxes = [new.split("\n")]
             if head is None and len(boxes) > 1:  # ไม่รู้หัวกล่อง แบ่งกล่องไม่ได้ เกมจะขึ้นหน้าใหม่เอง
                 boxes = [[ln for b in boxes for ln in b]]
             if sum(len(b) for b in boxes) != len(new.split("\n")):

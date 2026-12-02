@@ -176,8 +176,9 @@ class Metrics:
         self.fs = font_size
         self.ts = thai_size(font_size, outline)
         self.name_w = name_w  # ความกว้างที่เผื่อให้ \N[n] / \P[n] (จำนวนตัวอักษรไทย)
+        self._cw: dict[str, float] = {}
 
-    def char(self, c: str) -> float:
+    def _char(self, c: str) -> float:
         if c in ZERO_W:
             return 0.0
         w = _load_widths()
@@ -191,24 +192,44 @@ class Metrics:
             return 0.5 * self.fs
         return 1.0 * self.fs
 
+    def char(self, c: str) -> float:
+        v = self._cw.get(c)
+        if v is None:
+            v = self._cw[c] = self._char(c)
+        return v
+
+    def plain(self, s: str) -> float:
+        cw = self._cw
+        total = 0.0
+        for c in s:
+            v = cw.get(c)
+            if v is None:
+                v = self.char(c)
+            total += v
+        return total
+
+    def code(self, code: str) -> float:
+        up = code[1:2].upper()
+        if "[" in code:
+            if up == "I":
+                return 32 + 4  # ไอคอน
+            if up in ("N", "P"):
+                return self.name_w * 0.6 * self.ts
+            if up == "V":
+                return 3 * 0.5 * self.fs
+        if up == "G":
+            return 2 * 0.5 * self.fs
+        return 0.0
+
     def width(self, s: str) -> float:
+        if "\\" not in s:
+            return self.plain(s)
         total = 0.0
         pos = 0
-        for m in CODE_RE.finditer(s):
-            total += sum(self.char(c) for c in s[pos:m.start()])
-            code = m.group(0)
-            up = code[1:2].upper()
-            if up == "I" and "[" in code:
-                total += 32 + 4  # ไอคอน
-            elif up in ("N", "P") and "[" in code:
-                total += self.name_w * 0.6 * self.ts
-            elif up == "V" and "[" in code:
-                total += 3 * 0.5 * self.fs
-            elif up == "G":
-                total += 2 * 0.5 * self.fs
-            pos = m.end()
-        total += sum(self.char(c) for c in s[pos:])
-        return total
+        for mm in CODE_RE.finditer(s):
+            total += self.plain(s[pos:mm.start()]) + self.code(mm.group(0))
+            pos = mm.end()
+        return total + self.plain(s[pos:])
 
 
 # ------------------------------------------------------------------ ตัดบรรทัด
@@ -216,55 +237,84 @@ PREFER_SPACE = 0.7
 
 
 def wrap(line: str, max_w: float, m: Metrics) -> list[str]:
+    """ตัดบรรทัดแบบ greedy ตามความกว้าง (คิดความกว้างทีละชิ้น ไม่วัดทั้งบรรทัดซ้ำ)"""
     if m.width(line) <= max_w:
         return [line]
+    max_w = max(max_w, 1.0)
     out: list[str] = []
-    cur = ""
+    parts: list[tuple[str, float]] = []  # ชิ้นในบรรทัดปัจจุบัน (ข้อความ, ความกว้าง)
+    cur_w = 0.0
+
+    def flush(upto: int):
+        nonlocal parts, cur_w
+        head = "".join(p for p, _ in parts[:upto]).rstrip()
+        if head:
+            out.append(head)
+        parts = parts[upto:]
+        while parts and parts[0][0] == " ":
+            parts.pop(0)
+        cur_w = sum(w for _, w in parts)
+
     for t in tokens(line):
         if t == " ":
-            if cur:
-                cur += " "
+            if parts:
+                sw = m.char(" ")
+                parts.append((" ", sw))
+                cur_w += sw
             continue
-        if not cur.strip():
-            cand = t
-        else:
-            cand = cur + t
-        if m.width(cand.rstrip()) <= max_w or not cur.strip():
-            cur = cand
-            # ชิ้นเดียวยาวเกินบรรทัด -> ตัดทีละกลุ่มอักษร
-            while m.width(cur) > max_w and len(cur) > 1:
-                head, cur = _hard_cut(cur, max_w, m)
-                out.append(head)
-        else:
-            # ภาษาไทยเว้นวรรคระหว่างประโยค: ถ้ามีช่องว่างในบรรทัดที่ยาวพอ ตัดที่ช่องว่างแทนกลางประโยค
-            sp = cur.rstrip().rfind(" ")
-            if sp > 0 and m.width(cur[:sp]) >= max_w * PREFER_SPACE and m.width(cur[sp + 1:] + t) <= max_w:
-                out.append(cur[:sp].rstrip())
-                cur = cur[sp + 1:] + t
+        tw = m.width(t)
+        trail = parts[-1][1] if parts and parts[-1][0] == " " else 0.0
+        if parts and cur_w - trail + tw > max_w:
+            # ถ้ามีช่องว่างในบรรทัดที่ยาวพอ ตัดที่ช่องว่างแทน (ภาษาไทยเว้นวรรคระหว่างประโยค)
+            sp = max((i for i, (p, _) in enumerate(parts[:-1]) if p == " " and i > 0), default=-1)
+            if sp > 0:
+                before = sum(w for _, w in parts[:sp])
+                after = sum(w for _, w in parts[sp + 1:])
+                if before >= max_w * PREFER_SPACE and after + tw <= max_w:
+                    flush(sp)
+                else:
+                    flush(len(parts))
             else:
-                out.append(cur.rstrip())
-                cur = t
-            while m.width(cur) > max_w and len(cur) > 1:
-                head, cur = _hard_cut(cur, max_w, m)
-                out.append(head)
-    if cur.strip() or not out:
-        out.append(cur.rstrip())
-    return out
+                flush(len(parts))
+        parts.append((t, tw))
+        cur_w += tw
+        # ชิ้นเดียวยาวเกินบรรทัด -> ตัดทีละกลุ่มอักษร
+        while len(parts) == 1 and cur_w > max_w and len(parts[0][0]) > 1:
+            head, rest = _hard_cut(parts[0][0], max_w, m)
+            out.append(head)
+            parts = [(rest, m.width(rest))] if rest else []
+            cur_w = parts[0][1] if parts else 0.0
+    if parts:
+        flush(len(parts))
+    return out or [""]
 
 
 def _hard_cut(s: str, max_w: float, m: Metrics) -> tuple[str, str]:
-    best = 0
-    for i in range(1, len(s)):
-        if not _cluster_ok(s, i) or CODE_RE.match(s, max(0, i - 1)) and s[i - 1] == "\\":
-            continue
-        if m.width(s[:i]) > max_w:
+    """ตัดชิ้นที่ยาวเกินบรรทัด ณ จุดสุดท้ายที่ยังพอดี (ไม่ตัดกลางกลุ่มอักษรไทย/โค้ดควบคุม)"""
+    units = []  # หน่วยที่ห้ามแยก: โค้ดควบคุม หรือกลุ่มอักษร
+    i = 0
+    n = len(s)
+    while i < n:
+        mm = CODE_RE.match(s, i) if s[i] == "\\" else None
+        if mm:
+            j = mm.end()
+        else:
+            j = i + 1
+            while j < n and not _cluster_ok(s, j):
+                j += 1
+        units.append(s[i:j])
+        i = j
+    w = 0.0
+    k = 0
+    for k, u in enumerate(units):
+        uw = m.width(u)
+        if w + uw > max_w and k > 0:
             break
-        best = i
-    if best == 0:
-        best = 1
-        while best < len(s) and not _cluster_ok(s, best):
-            best += 1
-    return s[:best], s[best:]
+        w += uw
+    else:
+        k = len(units)
+    k = max(k, 1)
+    return "".join(units[:k]), "".join(units[k:])
 
 
 def fit_lines(text: str, max_w: float, m: Metrics) -> list[str]:
@@ -277,7 +327,7 @@ def fit_lines(text: str, max_w: float, m: Metrics) -> list[str]:
 def fit_message(text: str, max_w: float, max_lines: int, m: Metrics, reflow=True) -> list[list[str]]:
     """คืนรายการกล่องข้อความ แต่ละกล่องเป็นรายการบรรทัด"""
     lines = fit_lines(text, max_w, m)
-    if reflow and len(lines) > max_lines and "\n" in text:
+    if reflow and max_lines > 0 and len(lines) > max_lines and "\n" in text:
         # ลองต่อบรรทัดเดิมเป็นย่อหน้าเดียวแล้วตัดใหม่ ถ้าทำให้ใช้กล่องน้อยลง
         joined = " ".join(x.strip() for x in text.split("\n") if x.strip())
         alt = fit_lines(joined, max_w, m)
@@ -316,14 +366,17 @@ def detect(www: str) -> dict:
         try:
             with open(os.path.join(www, "js", "plugins.js"), encoding="utf-8-sig") as f:
                 src = f.read()
-            for pat in (r'"Screen Width"\s*:\s*"(\d+)"', r'"screenWidth"\s*:\s*"(\d+)"', r'"Box Width"\s*:\s*"(\d+)"'):
-                mm = re.search(pat, src)
-                if mm:
-                    d["screen_w"] = int(mm.group(1))
-                    break
-            mm = re.search(r'"Font Size"\s*:\s*"(\d+)"', src)
-            if mm and 14 <= int(mm.group(1)) <= 48:
-                d["font_size"] = int(mm.group(1))
+            # อ่านเฉพาะปลั๊กอินที่เปิดใช้ แยกทีละตัว (กันเอาค่า "Font Size" ของปลั๊กอินเมนู/ป๊อปอัปอื่นมาใช้)
+            for mm in re.finditer(r'\{"name":"([^"]+)","status":true,"description":"(?:[^"\\]|\\.)*","parameters":\{([^{}]*)\}', src):
+                name, params = mm.group(1), mm.group(2)
+                if re.search(r"CoreEngine|Community_Basic|ScreenResolution|Resolution", name, re.I):
+                    m2 = re.search(r'"(?:Screen Width|screenWidth)"\s*:\s*"(\d+)"', params)
+                    if m2 and 300 <= int(m2.group(1)) <= 4000:
+                        d["screen_w"] = int(m2.group(1))
+                if re.search(r"Message", name, re.I):
+                    m2 = re.search(r'"Font Size"\s*:\s*"(\d+)"', params)
+                    if m2 and 14 <= int(m2.group(1)) <= 48:
+                        d["font_size"] = int(m2.group(1))
         except OSError:
             pass
     return d
