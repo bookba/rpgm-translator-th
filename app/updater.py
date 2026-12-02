@@ -27,8 +27,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UPD = os.path.join(TOOL_DIR, "_update")
 UA = {"User-Agent": "RPGMTranslatorTH-updater"}
-RAW = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/"
-ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/{BRANCH}"
 FULL_PAGE = f"https://github.com/{REPO}/releases/latest"
 # ไฟล์/โฟลเดอร์ในโค้ดที่ติดตั้งลงเครื่อง (ไม่เอา tools/, README.md, .gitignore)
 INSTALL = ("app/", "RPGM_Translator.bat", "RPGM_Translator_browser.bat", "RPGM_Translator_debug.bat", "README_TH.txt")
@@ -50,32 +48,33 @@ def _text(url: str, timeout=10) -> str:
 
 def check(current: str) -> dict:
     """ดูเลขเวอร์ชันในโค้ดล่าสุดบน GitHub (app/server.py) ไม่ต้องสร้าง release"""
+    commits = []
+    try:  # ใช้ commit ล่าสุดโดยตรง (raw ของ branch ถูกแคชไว้หลายนาที)
+        with _get(f"https://api.github.com/repos/{REPO}/commits?sha={BRANCH}&per_page=15", 10) as r:
+            commits = json.loads(r.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001  ติดโควตา API -> ใช้ branch แทน
+        pass
+    ref = commits[0]["sha"] if commits else BRANCH
     try:
-        srv = _text(RAW + "app/server.py")
-        upd = _text(RAW + "app/updater.py")
+        srv = _text(f"https://raw.githubusercontent.com/{REPO}/{ref}/app/server.py")
+        upd = _text(f"https://raw.githubusercontent.com/{REPO}/{ref}/app/updater.py")
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "msg": f"ตรวจหาอัปเดตไม่ได้: {e}", "current": current}
     m = re.search(r'^VERSION = "([^"]+)"', srv, re.M)
     latest = m.group(1) if m else "0"
     m = re.search(r"^RUNTIME = (\d+)", upd, re.M)
     runtime = int(m.group(1)) if m else RUNTIME
-    notes = ""
-    try:
-        with _get(f"https://api.github.com/repos/{REPO}/commits?sha={BRANCH}&per_page=15", 10) as r:
-            commits = json.loads(r.read().decode("utf-8"))
-        notes = "\n\n".join(c["commit"]["message"].split("\n\nCo-Authored-By")[0].strip() for c in commits
-                             if vtuple(c["commit"]["message"].split(":")[0]) > vtuple(current))[:4000]
-    except Exception:  # noqa: BLE001
-        pass
+    notes = "\n\n".join(c["commit"]["message"].split("\n\nCo-Authored-By")[0].strip() for c in commits
+                         if vtuple(c["commit"]["message"].split(":")[0]) > vtuple(current))[:4000]
     newer = vtuple(latest) > vtuple(current)
     full = newer and runtime > RUNTIME
     return {"ok": True, "current": current, "latest": latest, "available": newer and not full,
-            "need_full": full, "notes": notes, "url": ZIP_URL, "size": 0, "page": FULL_PAGE}
+            "need_full": full, "notes": notes, "url": f"https://codeload.github.com/{REPO}/zip/{ref}", "size": 0, "page": FULL_PAGE}
 
 
 def download(url: str, progress=None) -> str:
     """โหลดโค้ดล่าสุด แตกเฉพาะไฟล์โปรแกรมไว้ใน _update/files คืนเวอร์ชันที่อ่านจากไฟล์ใหม่"""
-    if url != ZIP_URL:
+    if not url.startswith(f"https://codeload.github.com/{REPO}/zip/"):
         raise ValueError("ที่อยู่ไฟล์อัปเดตไม่ถูกต้อง")
     shutil.rmtree(UPD, ignore_errors=True)
     os.makedirs(UPD, exist_ok=True)
