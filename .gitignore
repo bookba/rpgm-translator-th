@@ -1,0 +1,14 @@
+# runtime ที่แพ็กใน zip release เท่านั้น (ไม่เก็บใน git)
+/python/
+/lib/
+# ข้อมูลของผู้ใช้ (มี API key)
+settings.json
+translate_settings.json
+.instance.json
+log.txt
+webview_data/
+browser_profile/
+_update/
+__pycache__/
+*.pyc
+/dist/

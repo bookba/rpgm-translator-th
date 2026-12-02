@@ -1,0 +1,1464 @@
+"use strict";
+// ======================================================================
+//  RPGM Translator TH - หน้าจอโปรแกรม
+// ======================================================================
+const TOKEN = new URLSearchParams(location.search).get("t") || "";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const S = {
+  mode: "browser",
+  proj: null,          // ข้อมูลเกม
+  entries: [],
+  byGroup: {},
+  groups: {},
+  tab: "dialog",
+  view: null,          // {type:'group'|'sub'|'search', gid, sub, q}
+  filter: "all",
+  dirty: {},           // id -> คำแปล
+  saveTimer: null,
+  rendered: 0,
+  viewList: [],
+  expanded: {},
+  checked: new Set(),  // ฉากที่ติ๊กไว้: "g|gid" หรือ "s|gid|first|count"
+  lastIssues: [],
+  settings: loadSettings(),
+};
+const TYPE_TH = { msg: "บทพูด", choice: "ตัวเลือก", script: "สคริปต์", param: "ชื่อ", field: "", js: "ปลั๊กอิน" };
+const CODE_RE = /\\+[A-Za-z]+\[[^\]\n]*\]|\\+[A-Za-z]+<[^>\n]*>|\\+[{}$.|!><^]|\\+[A-Za-z]{1,2}(?![A-Za-z])|%\d+|<[^<>\n]{1,40}>/g;
+const THAI_ZW = /[ัิ-ฺ็-๎]/g;
+const AI_PROMPT = `แปลข้อความจากเกม RPG Maker ต่อไปนี้เป็นภาษาไทยที่เป็นธรรมชาติ
+กฎสำคัญ:
+1. คงบรรทัด <<<ตัวเลข>>> หรือ <<<ตัวเลข|ชื่อผู้พูด>>> ไว้ทุกอัน ห้ามแก้ ห้ามลบ ห้ามรวมหรือสลับลำดับ (ชื่อผู้พูดมีไว้ให้รู้ว่าใครพูด ไม่ต้องแปล)
+2. แปลเฉพาะข้อความที่อยู่ใต้ <<<ตัวเลข>>> แต่ละอัน และขึ้นบรรทัดใหม่ประมาณเดิม (กล่องข้อความในเกมแสดงได้ราวๆ 4 บรรทัด บรรทัดละไม่เกิน ~40 ตัวอักษร)
+3. ห้ามแปลหรือแก้โค้ดควบคุม เช่น \\C[2] \\N[1] \\V[3] \\I[5] \\{ \\} \\! \\. \\| %1 <...> ให้คงไว้ตำแหน่งเดิม
+4. ชื่อตัวละครให้ใช้คำแปลเดียวกันตลอด
+5. ตอบกลับเฉพาะผลลัพธ์ในรูปแบบเดิมทั้งหมด ใส่ไว้ในกล่อง code block
+`;
+
+function loadSettings() {
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem("rpgmtr") || "{}"); } catch (e) { /* ignore */ }
+  return Object.assign({ theme: "dark", lineMax: 40, maxLines: 4, chunk: 8000, prompt: true }, s);
+}
+function saveSettingsLocal() { try { localStorage.setItem("rpgmtr", JSON.stringify(S.settings)); } catch (e) { /* ignore */ } }
+document.documentElement.dataset.theme = S.settings.theme;
+
+// ------------------------------------------------------------------ API
+async function api(path, body) {
+  const opt = { method: body === undefined ? "GET" : "POST", headers: { "X-Token": TOKEN } };
+  if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers["Content-Type"] = "application/json"; }
+  const r = await fetch(path, opt);
+  let data;
+  try { data = await r.json(); } catch (e) { data = { error: "HTTP " + r.status }; }
+  if (!r.ok || data.error) throw new Error(data.error || "HTTP " + r.status);
+  return data;
+}
+function toast(msg, kind = "", ms = 3500) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = "toast " + kind;
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), ms);
+}
+
+// ------------------------------------------------------------------ เริ่มต้น
+async function init() {
+  bindStatic();
+  try { await api("/api/hello", {}); } catch (e) { /* ignore */ }
+  const st = await api("/api/state");
+  S.mode = st.mode;
+  $("#verLine").textContent = `เวอร์ชัน ${st.version} · ${st.mode === "window" ? "หน้าต่างโปรแกรม" : "โหมดเบราว์เซอร์"}`;
+  renderRecent(st.recent);
+  if (st.pending_open) await openGame(st.pending_open);
+  else if (st.loaded) await loadProject();
+  setInterval(heartbeat, 4000);
+  if (st.auto_update !== false) setTimeout(() => checkUpdate(false), 1500);
+  $("#btnUpd").onclick = () => checkUpdate(true);
+}
+// ------------------------------------------------------------------ อัปเดตอัตโนมัติ (GitHub Releases)
+async function checkUpdate(force) {
+  let r;
+  try { r = await api("/api/update_check", { force }); } catch (e) { r = { ok: false, msg: e.message }; }
+  S.upd = r;
+  const bar = $("#updBar");
+  if (r.ok && r.available) {
+    bar.innerHTML = `🎉 มีเวอร์ชันใหม่ <b>v${esc(r.latest)}</b> (ตอนนี้ v${esc(r.current)}) <button class="btn primary" id="updGo">อัปเดตเลย</button> <button class="btn" id="updInfo">ดูว่ามีอะไรใหม่</button> <button class="btn icon" id="updX" title="ซ่อน">✕</button>`;
+    bar.classList.remove("hidden");
+    $("#updGo").onclick = startUpdate;
+    $("#updInfo").onclick = () => openUpdate(true);
+    $("#updX").onclick = () => bar.classList.add("hidden");
+  }
+  if (force) openUpdate(false);
+}
+async function openUpdate(fromBar) {
+  const r = S.upd || {};
+  const st = await api("/api/state").catch(() => ({}));
+  modal("🔄 อัปเดตโปรแกรม", `
+    ${r.ok ? (r.available ? `<p>มีเวอร์ชันใหม่ <b>v${esc(r.latest)}</b> (ตอนนี้ v${esc(r.current)}) ขนาด ${(r.size / 1048576).toFixed(1)} MB</p>
+      <div class="log" style="max-height:300px;white-space:pre-wrap">${esc(r.notes || "-")}</div>`
+      : `<p>✅ ใช้เวอร์ชันล่าสุดอยู่แล้ว (v${esc(r.current)})</p>`) : `<p>${esc(r.msg || "ตรวจหาอัปเดตไม่ได้")}</p>`}
+    <p class="muted small">อัปเดตแล้วการตั้งค่า, API key และคำแปลของทุกเกมยังอยู่ครบ (ไม่อยู่ในไฟล์อัปเดต)</p>
+    <label><input type="checkbox" id="updAuto" ${st.auto_update !== false ? "checked" : ""}> ตรวจหาอัปเดตทุกครั้งที่เปิดโปรแกรม</label>`,
+    `${r.available ? `<button class="btn primary" id="updGo2">อัปเดตเลย</button>` : ""}<button class="btn" id="updClose">ปิด</button>`);
+  $("#updAuto").onchange = () => api("/api/update_check", { auto_update: $("#updAuto").checked, force: false }).catch(() => {});
+  $("#updClose").onclick = closeModal;
+  if ($("#updGo2")) $("#updGo2").onclick = startUpdate;
+}
+async function startUpdate() {
+  await flushSave().catch(() => {});
+  try { await api("/api/update_download", {}); } catch (e) { toast(e.message, "err", 8000); return; }
+  $("#updBar").classList.add("hidden");
+  jobModal("ดาวน์โหลดอัปเดต");
+}
+async function applyUpdate() {
+  await flushSave().catch(() => {});
+  await api("/api/update_apply", {});
+  document.body.innerHTML = `<div style="padding:60px;text-align:center;font-size:20px">🔄 กำลังอัปเดต... โปรแกรมจะเปิดใหม่เองในไม่กี่วินาที</div>`;
+}
+async function heartbeat() {
+  try {
+    const st = await api("/api/state");
+    if (st.pending_open) await openGame(st.pending_open);
+  } catch (e) { /* ignore */ }
+}
+
+function renderRecent(rec) {
+  const box = $("#recentBox"), list = $("#recentList");
+  if (!rec || !rec.length) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  list.innerHTML = rec.map((r) => `<div class="recent-item" data-path="${esc(r.path)}">
+      <div>🎮</div><div class="ri-main"><div class="ri-title">${esc(r.title)}</div><div class="ri-path">${esc(r.path)}</div></div>
+      <div class="muted small">${esc(r.time || "")}</div><div class="x" title="ลบออกจากรายการ">✕</div></div>`).join("");
+  $$(".recent-item", list).forEach((el) => el.addEventListener("click", async (ev) => {
+    if (ev.target.classList.contains("x")) {
+      ev.stopPropagation();
+      await api("/api/recent_remove", { path: el.dataset.path });
+      el.remove();
+      return;
+    }
+    openGame(el.dataset.path);
+  }));
+}
+
+async function openGame(path) {
+  if (!path) return;
+  await flushSave();
+  toast("กำลังเปิด " + path + " ...", "", 20000);
+  try {
+    const r = await api("/api/open", { path });
+    if (r.kind) { afterImport(r); return; }  // ลากไฟล์/โฟลเดอร์คำแปลมาวาง
+    await loadProject();
+    toast("เปิดเกมแล้ว: " + r.title, "ok");
+  } catch (e) {
+    toast(e.message, "err", 8000);
+  }
+}
+
+async function loadProject() {
+  const p = await api("/api/project");
+  S.proj = p;
+  S.entries = p.entries;
+  setGlossary(p.glossary || []);
+  S.fit = p.fit; S.fitW = p.fit_widths || {};
+  S.byGroup = {};
+  S.groups = {};
+  for (const g of p.groups) { S.groups[g.id] = g; S.byGroup[g.id] = []; }
+  for (const e of S.entries) S.byGroup[e.g].push(e);
+  $("#welcome").classList.add("hidden");
+  $("#editor").classList.remove("hidden");
+  $("#gameTitle").textContent = p.title;
+  $("#engineBadge").textContent = "RPG Maker " + p.engine;
+  $("#gamePath").textContent = p.root;
+  document.title = p.title + " - RPGM Translator TH";
+  if (p.errors && p.errors.length) toast("อ่านบางไฟล์ไม่ได้:\n" + p.errors.slice(0, 5).join("\n"), "err", 9000);
+  if (p.recovered) toast(`พบคำแปลเดิมในไฟล์เกม (ที่เคยแปลด้วยโปรแกรมเดิม) ดึงกลับมาให้ ${p.recovered} รายการ`, "ok", 9000);
+  const firstDialog = p.groups.find((g) => g.kind !== "other");
+  S.tab = firstDialog ? "dialog" : "other";
+  setTab(S.tab);
+  const first = p.groups.find((g) => (S.tab === "dialog" ? g.kind !== "other" : g.kind === "other"));
+  if (first) showGroup(first.id);
+  updateOverall();
+}
+
+// ------------------------------------------------------------------ แถบซ้าย
+function setTab(tab) {
+  S.tab = tab;
+  $$(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  renderTree();
+}
+function groupStats(list) {
+  let done = 0;
+  for (const e of list) if (e.tr) done++;
+  return [done, list.length];
+}
+function pgHtml(done, total) {
+  const pct = total ? Math.round((done * 100) / total) : 0;
+  return `<span class="ct">${done}/${total}</span><span class="pg"><div style="width:${pct}%"></div></span>`;
+}
+function renderTree() {
+  const tree = $("#tree");
+  if (!S.proj) { tree.innerHTML = ""; return; }
+  const q = $("#sideFilter").value.trim().toLowerCase();
+  const gs = S.proj.groups.filter((g) => (S.tab === "dialog" ? g.kind !== "other" : g.kind === "other"));
+  let html = "";
+  let lastKind = "";
+  const kindTh = { map: "แผนที่ (ฉากในเกม)", ce: "เหตุการณ์ส่วนกลาง", troop: "ฉากต่อสู้", other: "หมวดข้อความ" };
+  for (const g of gs) {
+    const list = S.byGroup[g.id];
+    const subs = g.subs.filter((s) => !q || s.name.toLowerCase().includes(q) || g.name.toLowerCase().includes(q));
+    if (q && !subs.length && !g.name.toLowerCase().includes(q)) continue;
+    if (g.kind !== lastKind && S.tab === "dialog") { html += `<div class="tree-sec">${kindTh[g.kind] || ""}</div>`; lastKind = g.kind; }
+    const [d, t] = groupStats(list);
+    const open = q ? true : S.expanded[g.id];
+    const hasSubs = g.subs.length > 1 || (g.subs.length === 1 && g.subs[0].name);
+    const act = S.view && S.view.type === "group" && S.view.gid === g.id ? " active" : "";
+    const gk = "g|" + g.id;
+    html += `<div class="node${act}${d === t ? " full" : ""}" data-g="${esc(g.id)}">
+      <span class="ckzone"><input type="checkbox" class="ck" tabindex="-1" data-k="${esc(gk)}" ${S.checked.has(gk) ? "checked" : ""} title="ติ๊กเพื่อเลือกทั้งหมวด/แผนที่นี้ (กดค้างแล้วลากคลุมหลายแถวได้)"></span>
+      <span class="tw">${hasSubs ? (open ? "▼" : "▶") : ""}</span><span class="nm" title="${esc(g.name)}">${esc(g.name)}</span>${pgHtml(d, t)}</div>`;
+    if (open && hasSubs) {
+      for (const s of subs) {
+        const sl = S.entries.slice(s.first, s.first + s.count);
+        const [sd, st] = groupStats(sl);
+        const sact = S.view && S.view.type === "sub" && S.view.gid === g.id && S.view.first === s.first ? " active" : "";
+        const sk = `s|${g.id}|${s.first}|${s.count}`;
+        html += `<div class="node sub${sact}${sd === st ? " full" : ""}" data-g="${esc(g.id)}" data-first="${s.first}" data-count="${s.count}">
+          <span class="ckzone"><input type="checkbox" class="ck" tabindex="-1" data-k="${esc(sk)}" ${S.checked.has(sk) || S.checked.has(gk) ? "checked" : ""} title="ติ๊กเพื่อเลือกฉากนี้ (กดค้างแล้วลากคลุมหลายแถวได้)"></span><span class="nm" title="${esc(s.name)}">${esc(s.name || "(ไม่มีชื่อ)")}</span>${pgHtml(sd, st)}</div>`;
+      }
+    }
+  }
+  tree.innerHTML = html || `<div class="empty">ไม่มีข้อความในหมวดนี้</div>`;
+  updateCheckBar();
+}
+function checkedIds() {
+  const ids = new Set();
+  for (const k of S.checked) {
+    const p = k.split("|");
+    if (p[0] === "g") for (const e of S.byGroup[p[1]] || []) ids.add(e.id);
+    else for (let i = +p[2]; i < +p[2] + +p[3]; i++) ids.add(i);
+  }
+  return [...ids].sort((a, b) => a - b);
+}
+function updateCheckBar() {
+  const has = S.checked.size > 0;
+  $$("#checkBar .need-check").forEach((b) => (b.disabled = !has));
+  if (!has) { $("#checkInfo").textContent = "กดค้างแล้วลากเมาส์คลุมรายชื่อฉาก เพื่อติ๊กหลายอัน"; return; }
+  const ids = checkedIds();
+  const todo = ids.filter((i) => !S.entries[i].tr).length;
+  $("#checkInfo").textContent = `ติ๊กไว้ ${S.checked.size} รายการ · ${ids.length} ข้อความ (ยังไม่แปล ${todo})`;
+}
+function setChecked(k, on) {
+  if (on) {
+    S.checked.add(k);
+    if (k.startsWith("g|")) { const gid = k.slice(2); for (const x of [...S.checked]) if (x.startsWith("s|" + gid + "|")) S.checked.delete(x); }
+  } else {
+    S.checked.delete(k);
+    if (k.startsWith("s|")) {  // ยกเลิกฉากย่อยของแผนที่ที่ติ๊กทั้งอัน -> แตกเป็นฉากย่อยที่เหลือ
+      const gid = k.split("|")[1];
+      if (S.checked.has("g|" + gid)) {
+        S.checked.delete("g|" + gid);
+        for (const s of S.groups[gid].subs) { const sk = `s|${gid}|${s.first}|${s.count}`; if (sk !== k) S.checked.add(sk); }
+      }
+    }
+  }
+}
+// ลากเมาส์คลุมแถวในแถบซ้ายเพื่อติ๊ก/ยกเลิกหลายอัน (กดตรงไหนของแถวก็ได้)
+//  - คลิกเฉยๆ = เปิดฉาก, คลิกช่อง ☐ = ติ๊ก, Ctrl+คลิก = ติ๊ก, Shift+คลิก = ติ๊กเป็นช่วง
+//  - กดค้างแล้วลากขึ้น/ลง = ติ๊กทุกแถวที่ลากผ่าน (ถ้าแถวแรกติ๊กอยู่แล้ว = ยกเลิกแทน)
+function treeNodes() { return $$("#tree .node"); }
+function nodeAt(x, y) {
+  const el = document.elementFromPoint(x, y);
+  return el ? el.closest("#tree .node") : null;
+}
+function dragPaint(toNode) {
+  const d = S.drag;
+  const nodes = treeNodes();
+  const i0 = nodes.indexOf(d.start), i1 = nodes.indexOf(toNode);
+  if (i0 < 0 || i1 < 0) return;
+  const lo = Math.min(i0, i1), hi = Math.max(i0, i1);
+  // คืนค่าแถวที่หลุดออกจากช่วง แล้วทาช่วงใหม่
+  S.checked = new Set(d.snap);
+  nodes.forEach((n, i) => n.classList.toggle("dragsel", i >= lo && i <= hi));
+  for (let i = lo; i <= hi; i++) { const bx = $(".ck", nodes[i]); if (bx) setChecked(bx.dataset.k, d.on); }
+  for (const n of nodes) { const bx = $(".ck", n); if (bx) bx.checked = isNodeChecked(bx.dataset.k); }
+  updateCheckBar();
+}
+function isNodeChecked(k) {
+  if (S.checked.has(k)) return true;
+  if (k.startsWith("s|")) return S.checked.has("g|" + k.split("|")[1]);
+  return false;
+}
+function onTreeMouseDown(ev) {
+  if (ev.button !== 0) return;
+  const node = ev.target.closest(".node");
+  if (!node) return;
+  const box = $(".ck", node);
+  if (!box) return;
+  ev.preventDefault();  // กันการลากแล้วเป็นการคลุมตัวหนังสือ
+  S.drag = { start: node, on: !box.checked, snap: new Set(S.checked), x: ev.clientX, y: ev.clientY, active: false, last: node };
+  if (ev.target.closest(".ckzone") || ev.ctrlKey || ev.metaKey) { S.drag.active = true; dragPaint(node); }
+}
+function onTreeMouseMove(ev) {
+  const d = S.drag;
+  if (!d) return;
+  if (!(ev.buttons & 1)) { onTreeMouseUp(); return; }
+  d.mx = ev.clientX; d.my = ev.clientY;
+  if (!d.active && Math.abs(ev.clientY - d.y) + Math.abs(ev.clientX - d.x) < 6) return;
+  if (!d.active) { d.active = true; dragPaint(d.start); }
+  const n = nodeAt(ev.clientX, ev.clientY);
+  if (n && n !== d.last) { d.last = n; dragPaint(n); }
+  // ลากเลยขอบบน/ล่าง = เลื่อนรายการให้เอง
+  const r = $("#tree").getBoundingClientRect();
+  d.scroll = ev.clientY < r.top + 30 ? -1 : ev.clientY > r.bottom - 30 ? 1 : 0;
+  if (d.scroll && !d.timer) {
+    d.timer = setInterval(() => {
+      if (!S.drag || !S.drag.scroll) return;
+      const t = $("#tree");
+      t.scrollTop += S.drag.scroll * 18;
+      const rr = t.getBoundingClientRect();
+      const y = Math.min(Math.max(S.drag.my, rr.top + 4), rr.bottom - 4);
+      const nn = nodeAt(rr.left + 40, y);
+      if (nn && nn !== S.drag.last) { S.drag.last = nn; dragPaint(nn); }
+    }, 40);
+  }
+}
+function onTreeMouseUp() {
+  const d = S.drag;
+  if (!d) return;
+  clearInterval(d.timer);
+  S.drag = null;
+  if (d.active) { S.suppressClick = true; setTimeout(() => (S.suppressClick = false), 0); S.lastCheckKey = nodeKey(d.start); renderTree(); }
+}
+function nodeKey(n) { const bx = $(".ck", n); return bx ? bx.dataset.k : ""; }
+function shiftCheck(node) {
+  // Shift+คลิก: ติ๊กทุกแถวตั้งแต่แถวที่ติ๊กล่าสุดถึงแถวนี้
+  const nodes = treeNodes();
+  const last = S.lastCheckKey ? nodes.find((n) => nodeKey(n) === S.lastCheckKey) : null;
+  const i0 = last ? nodes.indexOf(last) : nodes.indexOf(node), i1 = nodes.indexOf(node);
+  for (let i = Math.min(i0, i1); i <= Math.max(i0, i1); i++) setChecked(nodeKey(nodes[i]), true);
+  S.lastCheckKey = nodeKey(node);
+  renderTree();
+}
+function tabGroups() { return S.proj.groups.filter((g) => (S.tab === "dialog" ? g.kind !== "other" : g.kind === "other")); }
+function selectAllVisible() {
+  // เลือกทุกอย่างที่เห็นในแท็บนี้ (ตามตัวกรองชื่อด้านบน)
+  const q = $("#sideFilter").value.trim().toLowerCase();
+  for (const g of tabGroups()) {
+    if (!q || g.name.toLowerCase().includes(q)) { setChecked("g|" + g.id, true); continue; }
+    for (const s of g.subs) if (s.name.toLowerCase().includes(q)) setChecked(`s|${g.id}|${s.first}|${s.count}`, true);
+  }
+  renderTree();
+}
+function selectTodo() {
+  // เลือกเฉพาะฉากที่ยังแปลไม่ครบ
+  for (const g of tabGroups()) {
+    if (S.byGroup[g.id].every((e) => e.tr)) continue;
+    if (g.subs.length <= 1) { setChecked("g|" + g.id, true); continue; }
+    for (const s of g.subs) if (S.entries.slice(s.first, s.first + s.count).some((e) => !e.tr)) setChecked(`s|${g.id}|${s.first}|${s.count}`, true);
+  }
+  renderTree();
+}
+function onTreeClick(ev) {
+  const n = ev.target.closest(".node");
+  if (S.suppressClick) { ev.preventDefault(); S.suppressClick = false; if (n) S.lastCheckKey = nodeKey(n); return; }
+  if (!n) return;
+  if (ev.shiftKey) { ev.preventDefault(); shiftCheck(n); return; }
+  if (ev.target.closest(".ckzone") || ev.ctrlKey || ev.metaKey) { ev.preventDefault(); S.lastCheckKey = nodeKey(n); return; }
+  const gid = n.dataset.g;
+  if (n.dataset.first !== undefined) {
+    showSub(gid, +n.dataset.first, +n.dataset.count);
+  } else {
+    if (ev.target.classList.contains("tw") || (S.view && S.view.gid === gid && S.view.type === "group")) S.expanded[gid] = !S.expanded[gid];
+    else S.expanded[gid] = true;
+    showGroup(gid);
+  }
+}
+
+// ------------------------------------------------------------------ รายการข้อความ
+function showGroup(gid) {
+  S.view = { type: "group", gid };
+  $("#searchInput").value = "";
+  renderTree();
+  renderList();
+}
+function showSub(gid, first, count) {
+  S.view = { type: "sub", gid, first, count };
+  $("#searchInput").value = "";
+  renderTree();
+  renderList();
+}
+function currentEntries() {
+  const v = S.view;
+  if (!v) return [];
+  if (v.type === "search") {
+    const q = v.q.toLowerCase();
+    return S.entries.filter((e) => e.o.toLowerCase().includes(q) || (e.tr || "").toLowerCase().includes(q) || (e.sp || "").toLowerCase().includes(q));
+  }
+  const list = S.byGroup[v.gid] || [];
+  if (v.type === "sub") return list.filter((e) => e.id >= v.first && e.id < v.first + v.count);
+  return list;
+}
+function filtered(list) {
+  if (S.filter === "todo") return list.filter((e) => !e.tr);
+  if (S.filter === "done") return list.filter((e) => e.tr);
+  if (S.filter === "warn") return list.filter((e) => e.tr && warnings(e).length);
+  return list;
+}
+function viewTitle() {
+  const v = S.view;
+  if (!v) return "";
+  if (v.type === "search") return `ผลการค้นหา "${v.q}"`;
+  const g = S.groups[v.gid];
+  if (v.type === "sub") { const e = S.entries[v.first]; return `${g.name} › ${e ? e.s : ""}`; }
+  return g ? g.name : "";
+}
+function updateWhereCount() {
+  const all = currentEntries();
+  const [d, t] = groupStats(all);
+  $("#whereCount").textContent = `แปลแล้ว ${d}/${t}` + (S.viewList.length !== t ? ` · แสดง ${S.viewList.length}` : "");
+}
+function renderList() {
+  const all = currentEntries();
+  S.viewList = filtered(all);
+  const [d, t] = groupStats(all);
+  $("#whereTitle").textContent = viewTitle();
+  $("#whereCount").textContent = `แปลแล้ว ${d}/${t}` + (S.viewList.length !== t ? ` · แสดง ${S.viewList.length}` : "");
+  const list = $("#list");
+  list.innerHTML = "";
+  list.scrollTop = 0;
+  S.rendered = 0;
+  S.lastSub = null;
+  if (!S.viewList.length) {
+    list.innerHTML = `<div class="empty">${t ? "ไม่มีรายการที่ตรงกับตัวกรอง" : "ไม่มีข้อความ"}</div>`;
+    return;
+  }
+  renderMore();
+}
+function renderMore() {
+  const list = $("#list");
+  const old = $(".more", list);
+  if (old) old.remove();
+  const end = Math.min(S.viewList.length, S.rendered + 150);
+  const frag = document.createDocumentFragment();
+  for (let i = S.rendered; i < end; i++) {
+    const e = S.viewList[i];
+    const subKey = (S.view.type === "search" ? e.g + "|" : "") + e.s;
+    if (subKey !== S.lastSub && (e.s || S.view.type === "search")) {
+      const h = document.createElement("div");
+      h.className = "sec-head";
+      const g = S.groups[e.g];
+      h.innerHTML = S.view.type === "search" || S.view.type === "group" && g.kind === "other"
+        ? `${esc(S.view.type === "search" ? g.name + " › " : "")}${esc(e.s || "")}`
+        : `${esc(e.s)} <span class="muted small">${esc(g.name)}</span>`;
+      frag.appendChild(h);
+      S.lastSub = subKey;
+    }
+    if (e.c) {
+      const c = document.createElement("div");
+      c.className = "ctx";
+      c.textContent = "📝 " + e.c;
+      frag.appendChild(c);
+    }
+    frag.appendChild(rowEl(e));
+  }
+  S.rendered = end;
+  list.appendChild(frag);
+  $$("textarea", list).forEach((ta) => { if (!ta.dataset.sized) { autosize(ta); ta.dataset.sized = 1; } });
+  if (S.rendered < S.viewList.length) {
+    const m = document.createElement("div");
+    m.className = "more";
+    m.textContent = `แสดง ${S.rendered}/${S.viewList.length} · เลื่อนลงเพื่อดูเพิ่ม`;
+    list.appendChild(m);
+  }
+}
+function hlCodes(s) {
+  let out = "", pos = 0;
+  s.replace(CODE_RE, (m, off) => { out += esc(s.slice(pos, off)) + `<span class="code">${esc(m)}</span>`; pos = off + m.length; return m; });
+  return out + esc(s.slice(pos));
+}
+function speakerColor(name) {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `hsl(${h} 45% 38%)`;
+}
+function rowEl(e) {
+  const r = document.createElement("div");
+  r.className = "row";
+  r.dataset.id = e.id;
+  const tt = TYPE_TH[e.t] ?? "";
+  const lbl = e.g.startsWith("map") || e.g === "ce" || e.g === "troops" ? "" : e.l;
+  r.innerHTML = `<div class="meta">
+      <span class="id">#${e.id}</span>
+      ${e.sp ? `<span class="chip" style="background:${speakerColor(e.sp.replace(/ \d+\]$/, ''))}" title="${esc(e.sp)}">${esc(e.sp)}</span>` : ""}
+      ${tt && e.t !== "msg" ? `<span><span class="chip t ${e.t}">${tt}</span></span>` : ""}
+      ${lbl ? `<span class="lbl" title="${esc(lbl)}">${esc(lbl)}</span>` : ""}
+      <button class="btn small gone" title="แปลข้อความนี้ด้วย Google (ใช้ชื่อจากสมุดชื่อตัวละคร)">🌐 Google</button>
+    </div>
+    <div class="orig">${hlCodes(e.o)}<button class="btn small copy" title="คัดลอกต้นฉบับไปช่องคำแปล">→</button></div>
+    <div class="trcell"><textarea rows="1" spellcheck="false" placeholder="พิมพ์คำแปล...">${esc(e.tr || "")}</textarea><div class="warns"></div></div>`;
+  const ta = $("textarea", r);
+  if (e.tr) ta.classList.add("done");
+  showWarns(e, r);
+  return r;
+}
+function autosize(ta) {
+  ta.style.height = "auto";
+  ta.style.height = ta.scrollHeight + 2 + "px";
+}
+function visualLen(s) { return s.replace(CODE_RE, "").replace(THAI_ZW, "").length; }
+function warnings(e) {
+  const w = [];
+  const tr = e.tr || "";
+  if (!tr) return w;
+  const codes = (e.o.match(CODE_RE) || []);
+  const trCodes = (tr.match(CODE_RE) || []);
+  const miss = codes.filter((c) => { const i = trCodes.indexOf(c); if (i >= 0) { trCodes.splice(i, 1); return false; } return true; });
+  if (miss.length) w.push(["bad", "โค้ดหาย: " + [...new Set(miss)].join(" ")]);
+  if (e.t === "msg") {
+    const lines = tr.split("\n");
+    if (S.fit && S.fit.enabled) {
+      const est = fitEstimate(e, tr);
+      if (est.long || est.boxes > 1)
+        w.push(["fit", est.boxes > 1 ? `ยาวเกินกล่อง ตอนใส่ลงเกมจะแบ่งเป็น ${est.boxes} กล่องข้อความ (กดดูตัวอย่าง)`
+          : `${est.long} บรรทัดยาวเกินกล่อง ตอนใส่ลงเกมจะตัดบรรทัดให้ (กดดูตัวอย่าง)`]);
+    } else {
+      const lm = S.settings.lineMax;
+      const long = lines.filter((l) => visualLen(l) > lm).length;
+      if (long) w.push(["", `${long} บรรทัดยาวเกิน ${lm} ตัวอักษร (อาจล้นกล่องข้อความ)`]);
+      if (lines.length > S.settings.maxLines) w.push(["", `${lines.length} บรรทัด (กล่องข้อความแสดงได้ ${S.settings.maxLines})`]);
+    }
+  }
+  for (const [o, t] of S.glossWarn || []) {
+    if (e.o.includes(o) && !tr.includes(t)) { w.push(["", `ชื่อ ${o} ควรเขียนว่า "${t}" (สมุดชื่อตัวละคร)`]); break; }
+  }
+  if (e.t === "script" && /["'`]/.test(tr)) w.push(["", "มีเครื่องหมายคำพูดในสคริปต์ (โปรแกรมจะใส่ \\ ให้)"]);
+  return w;
+}
+function showWarns(e, row) {
+  const w = warnings(e);
+  const box = $(".warns", row);
+  box.className = "warns" + (w.some((x) => x[0] === "bad") ? " bad" : "");
+  box.innerHTML = w.map((x) => x[0] === "fit" ? `<span class="fitw" title="ดูตัวอย่างในกล่องข้อความ">📐 ${esc(x[1])}</span>` : "⚠ " + esc(x[1])).join("   ");
+}
+// ---------------------------------------------------------------- จัดข้อความให้พอดีกล่อง (ประมาณ; ตัวจริงคำนวณตอนใส่ลงเกม)
+const THAI_RE1 = /[\u0E00-\u0E7F]/;
+const THAI_ZW1 = /[ัิ-ฺ็-๎]/;
+function fitThaiSize(fs, ow) { const lh = Math.max(36, fs * 1.3); const t = Math.floor((lh - ow) / 1.33); return Math.max(Math.round(fs * 0.7), Math.min(fs, t)); }
+function fitWidth(s) {
+  const f = S.fit, ts = fitThaiSize(f.font_size, f.outline);
+  let w = 0;
+  s = s.replace(/\\[A-Za-z]+\[[^\]]*\]|\\[A-Za-z]+<[^>]*>|\\[{}\\$.|!><^]|\\[A-Za-z]+/g, (c) => {
+    const u = c[1].toUpperCase();
+    if (u === "I" && c.includes("[")) w += 36; else if ((u === "N" || u === "P") && c.includes("[")) w += 6 * 0.6 * ts;
+    else if (u === "V" && c.includes("[")) w += 1.5 * f.font_size;
+    return "";
+  });
+  for (const ch of s) {
+    if (THAI_ZW1.test(ch)) continue;
+    const t = S.fitW[ch];
+    if (THAI_RE1.test(ch)) w += (t ?? 0.6) * ts;
+    else if (t !== undefined && ch !== " ") w += t * f.font_size;
+    else { const o = ch.codePointAt(0); w += (o < 0x1100 || (o >= 0xff61 && o <= 0xffdc) || (o >= 0x2000 && o <= 0x206f) ? 0.5 : 1) * f.font_size; }
+  }
+  return w;
+}
+const SEG = (typeof Intl !== "undefined" && Intl.Segmenter) ? new Intl.Segmenter("th", { granularity: "word" }) : null;
+function fitCountLines(l, maxw) {
+  const lw = fitWidth(l);
+  if (lw <= maxw) return 1;
+  if (!SEG) return Math.ceil(lw / (maxw * 0.9));
+  let n = 1, cur = 0;
+  for (const { segment } of SEG.segment(l)) {
+    const w = fitWidth(segment);
+    if (cur + w > maxw && cur > 0) { n++; cur = segment === " " ? 0 : w; } else cur += w;
+  }
+  return n;
+}
+function fitEstimate(e, tr) {
+  const f = S.fit;
+  const maxw = (e.sc ? f.w_scroll : e.f ? f.w_face : f.w_noface) * 0.96;
+  let n = 0, long = 0;
+  for (const l of tr.split("\n")) { const k = fitCountLines(l, maxw); if (k > 1) long++; n += k; }
+  return { long, lines: n, boxes: e.sc ? 1 : Math.ceil(n / (f.lines || 4)) };
+}
+async function fitPreview(e) {
+  const r = await api("/api/fit_preview", { id: e.id, text: e.tr || "" });
+  const f = S.fit, w = e.sc ? f.w_scroll : e.f ? f.w_face : f.w_noface;
+  modal("📐 ตัวอย่างในกล่องข้อความ", `
+    <p class="muted small">ความกว้างข้อความ ${w}px${e.f ? " (มีรูปหน้า)" : ""} · กล่องละ ${f.lines} บรรทัด · คำแปลในโปรแกรมไม่ถูกเปลี่ยน จัดให้ตอนกด 💾 ใส่คำแปลลงเกม</p>
+    ${r.boxes.map((b, i) => `<div class="fitbox"><div class="muted small">กล่องที่ ${i + 1}</div>${b.map((l) => `<div class="fitln">${esc(l) || "&nbsp;"}</div>`).join("")}</div>`).join("")}`, "", false);
+}
+function onListInput(ev) {
+  const ta = ev.target;
+  if (ta.tagName !== "TEXTAREA") return;
+  const row = ta.closest(".row");
+  const e = S.entries[+row.dataset.id];
+  e.tr = ta.value;
+  ta.classList.toggle("done", !!e.tr.trim());
+  autosize(ta);
+  showWarns(e, row);
+  markDirty(e.id, e.tr);
+}
+async function googleOne(row, btn) {
+  const e = S.entries[+row.dataset.id];
+  const ta = $("textarea", row);
+  if (e.tr && e.tr.trim() && !confirmOverwrite(row)) return;
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = "⏳ กำลังแปล...";
+  try {
+    const r = await api("/api/translate_one", { id: e.id });
+    ta.value = r.tr;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    updateOverall(); renderTreeSoon(); updateWhereCount();
+  } catch (er) { toast("Google แปลข้อความ #" + e.id + " ไม่ได้: " + er.message, "err", 7000); }
+  btn.disabled = false;
+  btn.textContent = old;
+}
+function confirmOverwrite(row) {
+  // กดครั้งแรกเมื่อมีคำแปลอยู่แล้ว = เตือนก่อน กดซ้ำภายใน 3 วิ = แปลทับ
+  if (row._ow && Date.now() - row._ow < 3000) return true;
+  row._ow = Date.now();
+  toast("ข้อความนี้แปลไว้แล้ว กด 🌐 Google อีกครั้งเพื่อแปลทับ", "", 3000);
+  return false;
+}
+function onListClick(ev) {
+  const fw = ev.target.closest(".fitw");
+  if (fw) { fitPreview(S.entries[+fw.closest(".row").dataset.id]); return; }
+  const g = ev.target.closest(".gone");
+  if (g) { googleOne(g.closest(".row"), g); return; }
+  const b = ev.target.closest(".copy");
+  if (!b) return;
+  const row = b.closest(".row");
+  const e = S.entries[+row.dataset.id];
+  const ta = $("textarea", row);
+  ta.value = e.o;
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+  ta.focus();
+}
+function onListKey(ev) {
+  if (ev.target.tagName !== "TEXTAREA") return;
+  if ((ev.key === "Enter" && ev.ctrlKey) || (ev.key === "ArrowDown" && ev.altKey) || (ev.key === "ArrowUp" && ev.altKey)) {
+    ev.preventDefault();
+    const tas = $$("#list textarea");
+    const i = tas.indexOf(ev.target) + (ev.key === "ArrowUp" ? -1 : 1);
+    if (i >= tas.length && S.rendered < S.viewList.length) { renderMore(); }
+    const all = $$("#list textarea");
+    if (all[i]) { all[i].focus(); all[i].scrollIntoView({ block: "center" }); }
+  }
+}
+function onListFocus(ev) {
+  $$(".row.focus").forEach((r) => r.classList.remove("focus"));
+  const r = ev.target.closest && ev.target.closest(".row");
+  if (r) r.classList.add("focus");
+}
+
+// ------------------------------------------------------------------ บันทึก
+function markDirty(id, tr) {
+  S.dirty[id] = tr;
+  $("#saveState").textContent = "ยังไม่บันทึก...";
+  $("#saveState").className = "save-state dirty";
+  clearTimeout(S.saveTimer);
+  S.saveTimer = setTimeout(flushSave, 900);
+}
+async function flushSave() {
+  clearTimeout(S.saveTimer);
+  const ch = S.dirty;
+  if (!Object.keys(ch).length) return;
+  S.dirty = {};
+  try {
+    await api("/api/save", { changes: ch });
+    $("#saveState").textContent = "บันทึกแล้ว ✓";
+    $("#saveState").className = "save-state";
+    updateOverall();
+    renderTreeSoon();
+    updateWhereCount();
+  } catch (e) {
+    Object.assign(S.dirty, ch);
+    $("#saveState").textContent = "บันทึกไม่สำเร็จ!";
+    toast("บันทึกไม่สำเร็จ: " + e.message, "err");
+  }
+}
+function renderTreeSoon() { clearTimeout(S.treeT); S.treeT = setTimeout(renderTree, 300); }
+function updateOverall() {
+  const [d, t] = groupStats(S.entries);
+  const pct = t ? (d * 100) / t : 0;
+  $("#overallBar").style.width = pct + "%";
+  $("#overallText").textContent = `แปลแล้ว ${d.toLocaleString()} / ${t.toLocaleString()} (${pct.toFixed(1)}%)`;
+}
+window.addEventListener("beforeunload", () => {
+  if (Object.keys(S.dirty).length) navigator.sendBeacon && fetch("/api/save", { method: "POST", keepalive: true, headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ changes: S.dirty }) });
+});
+
+// ------------------------------------------------------------------ modal
+function modal(title, bodyHtml, footHtml = "", wide = false) {
+  $("#modalTitle").textContent = title;
+  const oldBody = $("#modalBody");
+  const nb = oldBody.cloneNode(false);  // ล้าง event listener ของหน้าต่างก่อน
+  oldBody.replaceWith(nb);
+  nb.innerHTML = bodyHtml;
+  $("#modalFoot").innerHTML = footHtml;
+  $(".modal-box").style.width = wide ? "min(1100px,100%)" : "";
+  $("#modal").classList.remove("hidden");
+  return $("#modalBody");
+}
+function closeModal() { $("#modal").classList.add("hidden"); S.onModalClose && S.onModalClose(); S.onModalClose = null; }
+
+function scopeOptions(def = "view") {
+  const v = S.view;
+  const g = v && S.groups[v.gid];
+  const n = currentEntries().length;
+  const nc = S.checked.size ? checkedIds().length : 0;
+  const opts = [
+    ...(nc ? [["checked", `ฉากที่ติ๊กไว้ในแถบซ้าย (${S.checked.size} รายการ, ${nc} ข้อความ)`]] : []),
+    ["view", `หน้าที่เปิดอยู่: ${viewTitle()} (${n})`],
+    ...(v && v.type === "sub" ? [["group", `ทั้ง ${g.name} (${(S.byGroup[v.gid] || []).length})`]] : []),
+    ["dialog", `บทสนทนาทั้งหมด (${S.entries.filter((e) => S.groups[e.g].kind !== "other").length})`],
+    ["other", `ข้อความอื่นๆ ทั้งหมด (${S.entries.filter((e) => S.groups[e.g].kind === "other").length})`],
+    ["all", `ทั้งเกม (${S.entries.length})`],
+  ];
+  return opts.map(([k, t]) => `<label><input type="radio" name="scope" value="${k}" ${k === def ? "checked" : ""}> ${esc(t)}</label>`).join("");
+}
+function scopeIds(scope) {
+  let list;
+  if (scope === "checked") return checkedIds();
+  if (scope === "view") list = currentEntries();
+  else if (scope === "group") list = S.byGroup[S.view.gid];
+  else if (scope === "dialog") list = S.entries.filter((e) => S.groups[e.g].kind !== "other");
+  else if (scope === "other") list = S.entries.filter((e) => S.groups[e.g].kind === "other");
+  else list = S.entries;
+  return list.map((e) => e.id);
+}
+function safeName(s) { return (s || "export").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 60); }
+
+// ------------------------------------------------------------------ Export
+async function openExport(defScope) {
+  await flushSave();
+  const body = modal("Export ข้อความ (นำไปให้ AI แปล)", `
+    <div class="field"><label class="h">ข้อความที่จะส่งออก</label><div class="opts" style="flex-direction:column">${scopeOptions(defScope || "view")}</div></div>
+    <div class="field opts">
+      <label><input type="checkbox" id="exTodo" checked> เฉพาะที่ยังไม่แปล</label>
+      <label><input type="checkbox" id="exPrompt" ${S.settings.prompt ? "checked" : ""}> ใส่คำสั่งสำหรับ AI ไว้ด้านบน</label>
+    </div>
+    <div class="field"><label class="h">รูปแบบ</label><div class="opts">
+      <label><input type="radio" name="fmt" value="txt" checked> ข้อความสำหรับ AI (&lt;&lt;&lt;เลข&gt;&gt;&gt;)</label>
+      <label><input type="radio" name="fmt" value="csv"> CSV (Excel / Google Sheets)</label>
+      <label><input type="radio" name="fmt" value="json"> JSON</label>
+    </div></div>
+    <div class="field"><label class="h">แบ่งเป็นชุดสำหรับวางในแชท AI</label>
+      <div class="opts"><label>ชุดละประมาณ <input type="number" id="exChunk" value="${S.settings.chunk}" min="500" step="500" style="width:100px"> ตัวอักษร</label>
+      <span class="muted small">(AI ส่วนใหญ่รับได้ราว 5,000-15,000 ตัวอักษรต่อครั้ง)</span></div>
+      <div class="chunks" id="exChunks"></div>
+    </div>
+    <textarea class="preview" id="exPreview" readonly></textarea>
+    <div class="muted small" id="exInfo"></div>`,
+    `<button class="btn" id="exSave">💾 บันทึกเป็นไฟล์...</button><button class="btn primary" id="exCopyAll">📋 คัดลอกทั้งหมด</button>`, true);
+  const state = { text: "", chunks: [] };
+  const refresh = async () => {
+    const scope = $("input[name=scope]:checked", body).value;
+    const fmt = $("input[name=fmt]:checked", body).value;
+    S.settings.chunk = +$("#exChunk").value || 8000;
+    S.settings.prompt = $("#exPrompt").checked;
+    saveSettingsLocal();
+    const r = await api("/api/export", { ids: scopeIds(scope), fmt, only_untranslated: $("#exTodo").checked });
+    state.fmt = fmt;
+    state.text = r.text;
+    state.count = r.count;
+    state.chunks = fmt === "txt" ? splitChunks(r.text, S.settings.chunk) : [r.text];
+    const pre = fmt === "txt" && S.settings.prompt ? AI_PROMPT + glossPrompt(r.text) + "\n" : "";
+    state.pre = pre;
+    $("#exPreview").value = (pre + state.chunks[0]).slice(0, 200000);
+    $("#exInfo").textContent = `${r.count} ข้อความ · ${r.text.length.toLocaleString()} ตัวอักษร` + (state.chunks.length > 1 ? ` · ${state.chunks.length} ชุด` : "");
+    $("#exChunks").innerHTML = state.chunks.length > 1 ? state.chunks.map((c, i) => `<button class="btn small" data-i="${i}">📋 ชุด ${i + 1}</button>`).join("") : "";
+  };
+  body.addEventListener("change", refresh);
+  $("#exChunks").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button"); if (!b) return;
+    const i = +b.dataset.i;
+    await copyText(state.pre + state.chunks[i]);
+    $("#exPreview").value = state.pre + state.chunks[i];
+    b.classList.add("copied");
+    toast(`คัดลอกชุด ${i + 1}/${state.chunks.length} แล้ว นำไปวางในแชท AI ได้เลย`, "ok");
+  });
+  $("#exCopyAll").onclick = async () => { await copyText(state.pre + state.text); toast("คัดลอกแล้ว", "ok"); };
+  $("#exSave").onclick = async () => {
+    const ext = state.fmt;
+    const name = safeName(S.proj.title) + "_" + safeName(viewTitleShort()) + "." + ext;
+    const def = await api("/api/export_default_path", { name });
+    let path = (await api("/api/pick", { kind: "save", start: def.path })).path;
+    if (!path) {
+      if (S.mode === "window" || navigator.userAgent.includes("Windows")) { /* ผู้ใช้กดยกเลิก */ return; }
+      path = def.path;
+    }
+    const scope = $("input[name=scope]:checked", body).value;
+    const r = await api("/api/export", { ids: scopeIds(scope), fmt: state.fmt, only_untranslated: $("#exTodo").checked, save_path: path });
+    toast("บันทึกแล้ว: " + r.path, "ok", 6000);
+  };
+  await refresh();
+}
+function viewTitleShort() { const v = S.view; if (!v) return "all"; return v.type === "search" ? "search" : (S.groups[v.gid] || {}).name || "all"; }
+function splitChunks(text, size) {
+  const blocks = text.split(/\n(?=<<<\d+(?:\|[^>\n]*)?>>>)/);
+  const out = [];
+  let cur = "";
+  for (const b of blocks) {
+    if (cur && cur.length + b.length > size) { out.push(cur.replace(/\n*$/, "\n")); cur = ""; }
+    cur += (cur ? "\n" : "") + b;
+  }
+  if (cur.trim()) out.push(cur.replace(/\n*$/, "\n"));
+  return out.length ? out : [""];
+}
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return; } catch (e) { /* fallback */ }
+  const ta = document.createElement("textarea");
+  ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+}
+
+// ------------------------------------------------------------------ Import
+function openImport() {
+  const body = modal("Import คำแปล", `
+    <p class="muted">วางคำตอบจาก AI ที่นี่ (ต้องมีบรรทัด <code>&lt;&lt;&lt;เลข&gt;&gt;&gt;</code> เหมือนตอน export) หรือเปิดไฟล์ .txt / .csv / .json
+    ข้อความที่ไม่มีเลขตรงกันจะถูกข้าม วางทีละชุดได้</p>
+    <textarea class="preview" id="imText" placeholder="วางข้อความที่แปลแล้วที่นี่..."></textarea>
+    <div class="muted small" id="imInfo"></div>`,
+    `<button class="btn" id="imFile">📂 เปิดไฟล์...</button><button class="btn" id="imTexts">📥 โฟลเดอร์ texts_ (โปรแกรมเดิม)</button><button class="btn primary" id="imGo">⬆ นำเข้า</button>`, true);
+  const ta = $("#imText", body);
+  ta.addEventListener("input", () => {
+    const n = (ta.value.match(/^\s*<<<\s*\d+\s*(?:\|[^>\n]*)?>>>/gm) || []).length;
+    $("#imInfo").textContent = n ? `พบ ${n} รายการ` : "";
+  });
+  setTimeout(() => ta.focus(), 50);
+  $("#imGo").onclick = async () => {
+    if (!ta.value.trim()) return toast("ยังไม่ได้วางข้อความ", "err");
+    try { afterImport(await api("/api/import", { content: ta.value })); } catch (e) { toast(e.message, "err", 8000); }
+  };
+  $("#imFile").onclick = async () => {
+    const p = (await api("/api/pick", { kind: "file" })).path;
+    if (!p) { if (S.mode !== "window") pickLocalFile(); return; }
+    try { afterImport(await api("/api/import_path", { path: p })); } catch (e) { toast(e.message, "err", 8000); }
+  };
+  $("#imTexts").onclick = importTextsFolder;
+}
+async function importTextsFolder() {
+  const p = (await api("/api/pick", { kind: "folder" })).path;
+  if (!p) return;
+  try { afterImport(await api("/api/import_path", { path: p })); } catch (e) { toast(e.message, "err", 8000); }
+}
+function pickLocalFile() {
+  const inp = document.createElement("input");
+  inp.type = "file"; inp.accept = ".txt,.csv,.json";
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    const text = await f.text();
+    const fmt = f.name.toLowerCase().endsWith(".csv") ? "csv" : f.name.toLowerCase().endsWith(".json") ? "json" : null;
+    try { afterImport(await api("/api/import", { content: text, fmt })); } catch (e) { toast(e.message, "err", 8000); }
+  };
+  inp.click();
+}
+function afterImport(r) {
+  applyChanged(r.changed || {});
+  closeModal();
+  let msg = `นำเข้าคำแปลแล้ว ${r.count} รายการ`;
+  if (r.found !== undefined && r.found !== r.count) msg += ` (พบ ${r.found}, ข้ามที่ว่าง/เหมือนต้นฉบับ ${r.found - r.count})`;
+  toast(msg, r.count ? "ok" : "err", 7000);
+}
+function applyChanged(changed) {
+  for (const [id, tr] of Object.entries(changed)) {
+    const e = S.entries[+id];
+    if (!e) continue;
+    e.tr = tr;
+    const row = $(`.row[data-id="${id}"]`);
+    if (row) { const ta = $("textarea", row); ta.value = tr; ta.classList.toggle("done", !!tr); autosize(ta); showWarns(e, row); }
+  }
+  updateOverall();
+  renderTree();
+  updateWhereCount();
+}
+
+const LLM_HELP = {
+  ollama: `<b>AI ในเครื่อง ฟรี ไม่ต้องใช้เน็ต</b> (ต้องมีการ์ดจอแรงพอ ยิ่งโมเดลใหญ่ยิ่งแปลดีแต่ช้า)<br>
+    1. โหลด Ollama ที่ <code>ollama.com/download</code> ติดตั้งแล้วเปิดทิ้งไว้<br>
+    2. เปิด Command Prompt พิมพ์ <code>ollama pull qwen2.5:7b</code> (การ์ดจอ 8GB) หรือ <code>ollama pull qwen2.5:14b</code> (12-16GB) หรือ <code>qwen2.5:3b</code> (เครื่องเบา)<br>
+    &nbsp;&nbsp;&nbsp;โมเดลภาษาไทย Typhoon: ค้นหา "typhoon" ที่ <code>ollama.com/search</code> แล้ว pull ตามชื่อที่เห็น<br>
+    3. กด "📋 ดึงรายชื่อโมเดล" แล้วเลือกโมเดล → "ทดสอบ"`,
+  lmstudio: `<b>AI ในเครื่อง ฟรี ไม่ต้องใช้เน็ต</b> แบบมีหน้าจอ เลือกโมเดลง่าย<br>
+    1. โหลด LM Studio ที่ <code>lmstudio.ai</code> → แท็บค้นหา พิมพ์ <code>qwen2.5 7b instruct</code> หรือ <code>typhoon</code> แล้วดาวน์โหลด<br>
+    2. ไปแท็บ Developer (ไอคอน &lt;/&gt;) โหลดโมเดล แล้วกด Start Server (พอร์ต 1234)<br>
+    3. กด "📋 ดึงรายชื่อโมเดล" แล้วเลือกโมเดล → "ทดสอบ"`,
+  gemini: `<b>ฟรีรายวัน</b> (มีโควตาต่อนาที/ต่อวัน ถ้าเต็มโปรแกรมจะรอแล้วแปลต่อเอง ถ้าโควตาวันนี้หมดจะหยุดและบอก)<br>
+    1. เข้า <code>aistudio.google.com/apikey</code> ล็อกอิน Google → Create API key → คัดลอกมาวาง<br>
+    2. โมเดลแนะนำ <code>gemini-2.5-flash</code> (กด "📋 ดึงรายชื่อโมเดล" เพื่อดูรุ่นที่ใช้ได้) → "ทดสอบ"<br>
+    เนื้อหาผู้ใหญ่บางฉากอาจถูกปฏิเสธ จะขึ้นในรายงานปัญหา แล้วใช้ Google แปลที่เหลือได้`,
+  groq: `<b>ฟรี เร็วมาก</b> (มีโควตาต่อนาที/ต่อวัน โปรแกรมรอเองเมื่อเต็ม)<br>
+    1. เข้า <code>console.groq.com/keys</code> สมัคร → Create API Key → คัดลอกมาวาง<br>
+    2. โมเดลแนะนำ <code>llama-3.3-70b-versatile</code> หรือ qwen (กด "📋 ดึงรายชื่อโมเดล") → "ทดสอบ"`,
+  custom: `เซิร์ฟเวอร์อื่นที่รองรับ OpenAI API (เช่น OpenRouter, vLLM, koboldcpp) ใส่ที่อยู่ที่ลงท้ายด้วย <code>/v1</code> key และชื่อโมเดล`,
+};
+// ------------------------------------------------------------------ งานเบื้องหลัง (Google / ใส่ลงเกม)
+async function openTranslate(defScope) {
+  await flushSave();
+  let st;
+  try { st = await api("/api/mt_settings", {}); } catch (e) { toast(e.message, "err"); return; }
+  const def = defScope || (S.checked.size ? "checked" : "view");
+  const body = modal("แปลอัตโนมัติ (ทีละฉาก)", `
+    <div class="field"><label class="h">แปลด้วย</label><div class="opts">
+      <label><input type="radio" name="eng" value="google" ${st.engine !== "claude" ? "checked" : ""}> 🌐 Google Translate (ฟรี เร็ว คุณภาพพอใช้)</label>
+      <label><input type="radio" name="eng" value="llm" ${st.engine === "llm" ? "checked" : ""}> 🖥️ AI ในเครื่อง / AI ฟรี (Ollama, LM Studio, Gemini, Groq · เห็นบริบท + ชื่อตัวละคร)</label>
+      <label><input type="radio" name="eng" value="claude" ${st.engine === "claude" ? "checked" : ""}> 🤖 Claude (แปลเป็นธรรมชาติ เข้าใจบริบท ต้องมี API key คิดเงินตามใช้)</label>
+    </div></div>
+    <div id="llmBox" class="claude-box ${st.engine === "llm" ? "" : "hidden"}">
+      <div class="field"><label class="h">ใช้ AI ตัวไหน</label><select id="lprov">${Object.entries(st.llm).map(([k, v]) => `<option value="${k}" ${k === st.llm_provider ? "selected" : ""}>${esc(v.name)}</option>`).join("")}</select></div>
+      <div class="muted small llm-help" id="lhelp"></div>
+      <div class="field"><label class="h">ที่อยู่ API</label><input id="lurl" style="width:100%" spellcheck="false"></div>
+      <div class="field" id="lkeyRow"><label class="h">API key</label><input id="lkey" type="password" style="width:100%" autocomplete="off" spellcheck="false" placeholder="วาง key ที่นี่"></div>
+      <div class="field"><label class="h">โมเดล</label>
+        <div class="path-row" style="max-width:none"><input id="lmodel" list="lmodels" spellcheck="false" placeholder="ชื่อโมเดล"><datalist id="lmodels"></datalist>
+        <button class="btn" id="llist">📋 ดึงรายชื่อโมเดล</button><button class="btn" id="ltest">ทดสอบ</button></div>
+        <div class="muted small" id="lres"></div></div>
+    </div>
+    <div id="claudeBox" class="claude-box ${st.engine === "claude" ? "" : "hidden"}">
+      <div class="field"><label class="h">Claude API key</label>
+        <div class="path-row" style="max-width:none"><input id="ckey" type="password" placeholder="sk-ant-..." value="${esc(st.key_mask)}" autocomplete="off" spellcheck="false">
+        <button class="btn" id="ctest">ทดสอบ key</button></div>
+        <div class="muted small">ขอ key ได้ที่ console.anthropic.com → API Keys (ต้องเติมเครดิต) · key เก็บไว้ในไฟล์ settings.json ของโปรแกรมในเครื่องนี้เท่านั้น <span id="ctestRes"></span></div></div>
+      <div class="field"><label class="h">โมเดล</label><select id="cmodel">${st.models.map((m) => `<option value="${m.id}" ${m.id === st.claude_model ? "selected" : ""}>${esc(m.name)} · $${m.in}/$${m.out} ต่อล้าน token</option>`).join("")}</select></div>
+
+    </div>
+    <div id="noteBox" class="${st.engine === "google" ? "hidden" : ""}">
+      <div class="field"><label class="h">คำสั่งเพิ่มเติมถึง AI (ไม่บังคับ)</label>
+        <textarea id="cnote" rows="2" style="width:100%" placeholder="เช่น ให้ตัวเอกพูดแทนตัวเองว่า 'ฉัน' ลงท้าย 'ค่ะ', แม่พูดแบบผู้ดี, ใช้คำหยาบได้ตามต้นฉบับ">${esc(st.claude_note)}</textarea></div>
+    </div>
+    <div class="field"><label class="h">ข้อความที่จะแปล</label><div class="opts" style="flex-direction:column">${scopeOptions(def)}</div>
+      <div class="muted small">💡 ติ๊กช่องหน้าชื่อฉาก/หมวดในแถบซ้ายเพื่อเลือกหลายฉาก</div></div>
+    <div class="field opts"><label><input type="checkbox" id="gOver"> แปลทับข้อความที่แปลไว้แล้ว</label></div>
+    <div class="muted" id="estInfo"></div>`,
+    `<button class="btn primary" id="gGo">▶ เริ่มแปล</button>`);
+  const eng = () => $("input[name=eng]:checked", body).value;
+  let curProv = st.llm_provider in st.llm ? st.llm_provider : "ollama";
+  const lp = () => curProv;
+  const fillLlm = () => {
+    const v = st.llm[lp()];
+    $("#lurl").value = v.url || ""; $("#lmodel").value = v.model || ""; $("#lkey").value = v.key_mask || "";
+    $("#lkeyRow").classList.toggle("hidden", !v.need_key && lp() !== "custom");
+    $("#lhelp").innerHTML = LLM_HELP[lp()] || "";
+    $("#lres").textContent = "";
+  };
+  fillLlm();
+  $("#lprov").onchange = async () => { await saveCfg(); curProv = $("#lprov").value; fillLlm(); };
+  const llmBody = () => ({ llm_provider: lp(), llm_url: $("#lurl").value, llm_model: $("#lmodel").value, llm_key: $("#lkey").value });
+  const saveCfg = async () => {
+    const r = await api("/api/mt_settings", { engine: eng(), claude_key: $("#ckey").value, claude_model: $("#cmodel").value, claude_note: $("#cnote").value, line_max: S.settings.lineMax, max_lines: S.settings.maxLines, ...llmBody() });
+    st.llm = r.llm;
+    return r;
+  };
+  $("#llist").onclick = async () => {
+    $("#lres").textContent = "กำลังดึงรายชื่อ...";
+    await saveCfg();
+    const r = await api("/api/llm_models", { provider: lp() }).catch((e) => ({ ok: false, msg: e.message }));
+    if (!r.ok) { $("#lres").textContent = "❌ " + r.msg; return; }
+    $("#lmodels").innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join("");
+    $("#lres").textContent = r.models.length ? `พบ ${r.models.length} โมเดล: ${r.models.slice(0, 12).join(", ")}${r.models.length > 12 ? " ..." : ""} (คลิกช่องโมเดลเพื่อเลือก)` : "ไม่พบโมเดล (Ollama: ใช้คำสั่ง ollama pull ก่อน / LM Studio: โหลดโมเดลก่อน)";
+    if (!$("#lmodel").value && r.models[0]) $("#lmodel").value = r.models[0];
+  };
+  $("#ltest").onclick = async () => {
+    $("#lres").textContent = "กำลังทดสอบ... (AI ในเครื่องครั้งแรกอาจใช้เวลาโหลดโมเดล 10-60 วินาที)";
+    await saveCfg();
+    const r = await api("/api/llm_test", { provider: lp() }).catch((e) => ({ ok: false, msg: e.message }));
+    $("#lres").textContent = r.ok ? r.msg : "❌ " + r.msg;
+  };
+  const est = async () => {
+    const ids = scopeIds($("input[name=scope]:checked", body).value);
+    try {
+      const r = await api("/api/estimate", { ids, overwrite: $("#gOver").checked, model: $("#cmodel").value });
+      if (!$("#estInfo")) return;
+      $("#estInfo").textContent = `จะแปล ${r.count.toLocaleString()} ข้อความ (${r.chars.toLocaleString()} ตัวอักษร)` +
+        (eng() === "claude" && r.count ? ` · ค่าใช้จ่าย Claude ประมาณ $${r.cost < 0.01 ? "<0.01" : r.cost.toFixed(2)} (กะคร่าวๆ)` : "");
+    } catch (e) { /* ignore */ }
+  };
+  body.addEventListener("change", (e) => {
+    if (e.target.name === "eng") {
+      $("#claudeBox").classList.toggle("hidden", eng() !== "claude");
+      $("#llmBox").classList.toggle("hidden", eng() !== "llm");
+      $("#noteBox").classList.toggle("hidden", eng() === "google");
+    }
+    est();
+  });
+  $("#ctest").onclick = async () => {
+    $("#ctestRes").textContent = " กำลังทดสอบ...";
+    await saveCfg();
+    const r = await api("/api/test_key", {}).catch((e) => ({ ok: false, msg: e.message }));
+    $("#ctestRes").textContent = (r.ok ? " ✅ " : " ❌ ") + r.msg;
+  };
+  est();
+  $("#gGo").onclick = async () => {
+    const st2 = await saveCfg();
+    if (eng() === "claude" && !st2.has_key) { toast("ใส่ API key ของ Claude ก่อน", "err"); return; }
+    if (eng() === "llm" && !$("#lmodel").value.trim()) { toast("เลือกโมเดลก่อน (กด 📋 ดึงรายชื่อโมเดล)", "err"); return; }
+    if (eng() === "llm" && st2.llm[lp()].need_key && !st2.llm[lp()].key_mask) { toast("ใส่ API key ก่อน", "err"); return; }
+    const ids = scopeIds($("input[name=scope]:checked", body).value);
+    try {
+      await api("/api/translate", { ids, engine: eng(), overwrite: $("#gOver").checked });
+      jobModal(eng() === "claude" ? "แปลด้วย Claude" : eng() === "llm" ? "แปลด้วย " + st2.llm[lp()].name : "แปลด้วย Google");
+    } catch (e) { toast(e.message, "err"); }
+  };
+}
+const openGoogle = () => openTranslate();
+function jobModal(title) {
+  modal(title, `<div class="bar" style="height:10px;margin-bottom:10px"><div id="jobBar"></div></div><div class="log" id="jobLog"></div><div id="jobIssues"></div>`,
+    `<button class="btn" id="jobCancel">⏹ หยุด</button><button class="btn primary hidden" id="jobPlay">▶ เล่นเกม</button><button class="btn" id="jobOk">ปิด (ทำงานต่อเบื้องหลัง)</button>`);
+  $("#jobCancel").onclick = () => api("/api/cancel", {});
+  $("#jobOk").onclick = closeModal;
+  $("#jobLog").textContent = (S.job && S.job.text) || "";
+  if (S.job && S.job.polling) { renderIssues($("#jobIssues")); return; }
+  S.job = { n: 0, cs: 0, text: "", polling: true, title };
+  S.lastIssues = []; S.lastFatal = null;
+  pollJob();
+}
+async function pollJob() {
+  const J = S.job;
+  try {
+    const j = await api(`/api/job?since=${J.n}&cs=${J.cs}`);
+    J.n = j.n; J.cs = j.cn;
+    if (j.log.length) J.text += j.log.join("\n") + "\n";
+    const log = $("#jobLog");
+    if (log) { log.textContent = J.text; log.scrollTop = log.scrollHeight; }
+    if (j.changes.length) { const ch = {}; for (const [id, tr] of j.changes) ch[id] = tr; applyChanged(ch); }
+    if (j.issues && j.issues.length !== (J.nIssues || 0)) { J.nIssues = j.issues.length; S.lastIssues = j.issues; S.lastFatal = j.fatal; renderIssues($("#jobIssues")); }
+    const [a, b] = j.progress;
+    const pct = b ? (a * 100) / b : j.running ? 30 : 100;
+    if ($("#jobBar")) $("#jobBar").style.width = pct + "%";
+    const badge = $("#jobBadge");
+    badge.classList.toggle("hidden", !j.running);
+    badge.textContent = `⏳ ${J.title}` + (b ? ` ${a}/${b}` : "...");
+    if (!j.running) {
+      J.polling = false;
+      if ($("#jobCancel")) $("#jobCancel").classList.add("hidden");
+      if ($("#jobOk")) $("#jobOk").textContent = "ปิด";
+      if (j.result && j.result.update_ready && $("#jobPlay")) {
+        const pb = $("#jobPlay");
+        pb.textContent = "🔄 ปิดแล้วเปิดใหม่เพื่ออัปเดต";
+        pb.classList.remove("hidden");
+        pb.onclick = () => applyUpdate().catch((e) => toast(e.message, "err", 8000));
+      }
+      if (j.result && j.result.play && $("#jobPlay")) {
+        const pb = $("#jobPlay");
+        pb.classList.remove("hidden");
+        pb.onclick = () => api("/api/play", { path: j.result.play }).then(() => toast("เปิดเกมแล้ว", "ok")).catch((e) => toast(e.message, "err"));
+      }
+      if (j.error) toast("ผิดพลาด: " + j.error, "err", 9000);
+      else if (j.issues && j.issues.length) toast(`${J.title}: มีปัญหา ${j.issues.length} จุด ดูรายงานได้ที่เมนู ⋯ > รายงานปัญหาการแปล`, "err", 9000);
+      else if ($("#modal").classList.contains("hidden")) toast(J.title + " เสร็จแล้ว", "ok");
+      return;
+    }
+  } catch (e) { /* ignore */ }
+  setTimeout(pollJob, 800);
+}
+async function syncFromServer() {
+  try {
+    const p = await api("/api/project");
+    const changed = {};
+    for (const e of p.entries) if ((S.entries[e.id] || {}).tr !== e.tr && !(e.id in S.dirty)) changed[e.id] = e.tr;
+    applyChanged(changed);
+  } catch (e) { /* ignore */ }
+}
+function renderIssues(box) {
+  if (!box) return;
+  const iss = S.lastIssues || [];
+  if (!iss.length) { box.innerHTML = ""; return; }
+  const total = iss.reduce((a, x) => a + x.count, 0);
+  box.innerHTML = `<h3 class="issues-h">⚠ แปลไม่ได้ ${iss.length} จุด (${total} ข้อความ)</h3>
+    ${S.lastFatal ? `<p class="warns bad">งานหยุดเพราะ: ${esc(S.lastFatal)}</p>` : ""}
+    <table class="issues"><thead><tr><th>ฉาก</th><th>ข้อความ</th><th>สาเหตุ</th><th></th></tr></thead><tbody>
+    ${iss.map((x, i) => `<tr><td>${esc(x.scene)}</td><td>${x.count} <span class="muted small">(#${x.ids.slice(0, 4).join(", #")}${x.ids.length > 4 ? ", ..." : ""})</span></td>
+      <td>${esc(x.reason)}</td><td><button class="btn small" data-i="${i}">ไปดู</button></td></tr>`).join("")}</tbody></table>`;
+  box.querySelectorAll("button[data-i]").forEach((b) => (b.onclick = () => { closeModal(); gotoIssue(iss[+b.dataset.i]); }));
+}
+function gotoIssue(x) {
+  const e = S.entries[x.first];
+  if (!e) return;
+  const g = S.groups[e.g];
+  setTab(g.kind === "other" ? "other" : "dialog");
+  const sub = g.subs.find((s) => x.first >= s.first && x.first < s.first + s.count);
+  S.expanded[g.id] = true;
+  if (sub && (sub.name || g.subs.length > 1)) showSub(g.id, sub.first, sub.count); else showGroup(g.id);
+  setTimeout(() => {
+    const row = $(`.row[data-id="${x.first}"]`);
+    if (row) { row.scrollIntoView({ block: "center" }); row.classList.add("focus"); }
+  }, 100);
+}
+function openIssues() {
+  const body = modal("รายงานปัญหาการแปลล่าสุด", `<div id="issBox"></div>`, "", true);
+  if (!(S.lastIssues || []).length) { $("#issBox", body).innerHTML = `<p class="muted">ยังไม่มีปัญหาจากการแปลอัตโนมัติครั้งล่าสุด</p>`; return; }
+  renderIssues($("#issBox", body));
+}
+async function openApply() {
+  await flushSave();
+  const [d] = groupStats(S.entries);
+  const bad = S.entries.filter((e) => e.tr && warnings(e).some((w) => w[0] === "bad")).length;
+  modal("ใส่คำแปลลงเกม", `
+    <p>จะเขียนคำแปล <b>${d.toLocaleString()}</b> รายการลงไฟล์เกม</p>
+    <ul>
+      <li>ครั้งแรกจะสำรองไฟล์ต้นฉบับไว้เป็น <code>.bak</code> และทุกครั้งจะสร้างจากต้นฉบับใหม่ ใส่ซ้ำกี่รอบก็ได้</li>
+      <li>ข้อความที่ยังไม่แปลจะใช้ภาษาเดิม</li>
+      <li>ถ้าเกมแพ็กไว้ใน .exe (แตกไฟล์ออกมาใน _extracted) จะสร้างเกมฉบับแปลในโฟลเดอร์ <code>_TH</code> ให้ (ครั้งแรกดาวน์โหลด NW.js ~70 MB)</li>
+      <li>ใส่ฟอนต์ไทย + ปลั๊กอิน <code>RPGMTR_ThaiFix</code> ให้อัตโนมัติ กันสระ/วรรณยุกต์ลอย เพี้ยน หรือเลยขอบกล่องข้อความ</li>
+    </ul>
+    ${bad ? `<p class="warns bad">⚠ มี ${bad} รายการที่โค้ดควบคุมหาย (กดตัวกรอง "มีคำเตือน" เพื่อดู) เกมยังเล่นได้ แต่สี/ชื่อ/ตัวแปรในข้อความนั้นอาจหายไป</p>` : ""}`,
+    `<button class="btn" id="apCancel">ยกเลิก</button><button class="btn primary" id="apGo">💾 ใส่คำแปลลงเกม</button>`);
+  $("#apCancel").onclick = closeModal;
+  $("#apGo").onclick = async () => {
+    try { await api("/api/apply", {}); jobModal("ใส่คำแปลลงเกม"); } catch (e) { toast(e.message, "err"); }
+  };
+}
+
+// ------------------------------------------------------------------ ค้นหา / แทนที่
+function onSearch() {
+  const q = $("#searchInput").value.trim();
+  clearTimeout(S.searchT);
+  S.searchT = setTimeout(() => {
+    if (!q) { if (S.view && S.view.type === "search") showGroup(S.view.prev || S.proj.groups[0].id); return; }
+    const prev = S.view && S.view.type !== "search" ? S.view.gid : (S.view || {}).prev;
+    S.view = { type: "search", q, prev, gid: prev };
+    renderTree();
+    renderList();
+  }, 250);
+}
+function doReplace() {
+  const f = $("#repFind").value;
+  const w = $("#repWith").value;
+  if (!f) return;
+  const pool = $("#repScopeAll").checked ? S.entries : currentEntries();
+  let n = 0;
+  for (const e of pool) {
+    if (e.tr && e.tr.includes(f)) { e.tr = e.tr.split(f).join(w); S.dirty[e.id] = e.tr; n++; }
+  }
+  $("#repInfo").textContent = `แทนที่ใน ${n} รายการ`;
+  if (n) { flushSave(); renderList(); }
+}
+
+// ------------------------------------------------------------------ เมนูอื่นๆ
+async function onMore(act) {
+  $("#moreMenu").classList.add("hidden");
+  if (act === "openfolder") return api("/api/openpath", {}).catch((e) => toast(e.message, "err"));
+  if (act === "importtexts") return importTextsFolder();
+  if (act === "repack") { await flushSave(); try { await api("/api/repack", {}); jobModal("สร้างเกมฉบับแปล (_TH)"); } catch (e) { toast(e.message, "err"); } return; }
+  if (act === "restore") {
+    modal("คืนค่าไฟล์เกมเป็นต้นฉบับ", `<p>ไฟล์เกมจะกลับเป็นภาษาเดิม (จากไฟล์ .bak) คำแปลในโปรแกรมยังอยู่ครบ กด "ใส่คำแปลลงเกม" ใหม่ได้ทุกเมื่อ</p>`,
+      `<button class="btn" id="rsNo">ยกเลิก</button><button class="btn danger" id="rsGo">↩ คืนค่า</button>`);
+    $("#rsNo").onclick = closeModal;
+    $("#rsGo").onclick = async () => { const r = await api("/api/restore", {}); closeModal(); toast(`คืนค่าแล้ว ${r.count} ไฟล์`, "ok"); };
+    return;
+  }
+  if (act === "settings") return openSettings();
+  if (act === "glossary") return openGlossary();
+  if (act === "issues") return openIssues();
+  if (act === "help") return openHelp();
+  if (act === "update") return checkUpdate(true);
+  if (act === "close") {
+    await flushSave();
+    await api("/api/close", {});
+    S.proj = null;
+    $("#editor").classList.add("hidden");
+    $("#welcome").classList.remove("hidden");
+    document.title = "RPGM Translator TH";
+    const st = await api("/api/state");
+    renderRecent(st.recent);
+  }
+}
+function openSettings() {
+  modal("ตั้งค่า", `
+    <div class="field"><label class="h">ธีม</label><div class="opts">
+      <label><input type="radio" name="theme" value="dark" ${S.settings.theme === "dark" ? "checked" : ""}> มืด</label>
+      <label><input type="radio" name="theme" value="light" ${S.settings.theme === "light" ? "checked" : ""}> สว่าง</label></div></div>
+    <div class="field"><label class="h">เตือนเมื่อบรรทัดยาวเกิน (ตัวอักษร ไม่นับสระบน/ล่าง วรรณยุกต์)</label>
+      <input type="number" id="stLine" value="${S.settings.lineMax}" min="10" max="200"> <span class="muted small">กล่องข้อความ MV/MZ ปกติ ~40 ถ้ามีรูปหน้า, ~55 ถ้าไม่มี</span></div>
+    <div class="field"><label class="h">เตือนเมื่อบทพูดมีบรรทัดเกิน</label><input type="number" id="stLines" value="${S.settings.maxLines}" min="1" max="20"></div>
+    ${S.fit ? `<hr><div class="field"><label class="h">📐 จัดข้อความให้พอดีกล่อง (เฉพาะเกมนี้)</label>
+      <label><input type="checkbox" id="fitOn" ${S.fit.enabled ? "checked" : ""}> ตอนใส่คำแปลลงเกม ตัดบรรทัดภาษาไทยตามความกว้างกล่องจริง (ไม่ตัดกลางคำ) และถ้าบรรทัดเกิน แบ่งเป็นกล่องข้อความใหม่ให้</label>
+      <div class="muted small">คำแปลในโปรแกรมไม่ถูกเปลี่ยน ปิดได้ถ้าเกมมีปลั๊กอินตัดบรรทัดเอง · ช่องว่าง = ค่าที่โปรแกรมตรวจจากเกม</div>
+      <div class="fitgrid">
+        <label>บรรทัดต่อกล่อง <input type="number" id="fitLines" min="1" max="20" placeholder="${S.fit.auto.lines}"></label>
+        <label>ขนาดตัวอักษรในเกม (px) <input type="number" id="fitFs" min="10" max="60" placeholder="${S.fit.auto.font_size}"></label>
+        <label>ความกว้างหน้าจอเกม (px) <input type="number" id="fitSw" min="300" max="4000" placeholder="${S.fit.auto.screen_w}"></label>
+        <label>ความกว้างข้อความ มีรูปหน้า (px) <input type="number" id="fitWf" min="100" max="4000" placeholder="${S.fit.w_face}"></label>
+        <label>ความกว้างข้อความ ไม่มีรูปหน้า (px) <input type="number" id="fitWn" min="100" max="4000" placeholder="${S.fit.w_noface}"></label>
+      </div></div>` : ""}`,
+    `<button class="btn primary" id="stOk">บันทึก</button>`);
+  if (S.fit) {
+    const u = S.fit.user || {};
+    $("#fitLines").value = u.lines || ""; $("#fitFs").value = u.font_size || ""; $("#fitSw").value = u.screen_w || "";
+    $("#fitWf").value = u.w_face_user || ""; $("#fitWn").value = u.w_noface_user || "";
+  }
+  $("#stOk").onclick = async () => {
+    if (S.fit) {
+      const r = await api("/api/fit", { set: { enabled: $("#fitOn").checked, lines: +$("#fitLines").value || 0, font_size: +$("#fitFs").value || 0,
+        screen_w: +$("#fitSw").value || 0, w_face_user: +$("#fitWf").value || 0, w_noface_user: +$("#fitWn").value || 0 } });
+      S.fit = r.fit;
+    }
+    S.settings.theme = $("input[name=theme]:checked").value;
+    S.settings.lineMax = +$("#stLine").value || 40;
+    S.settings.maxLines = +$("#stLines").value || 4;
+    saveSettingsLocal();
+    document.documentElement.dataset.theme = S.settings.theme;
+    closeModal();
+    renderList();
+  };
+}
+function openHelp() {
+  modal("วิธีใช้", `<div class="help">
+    <h3>1. เปิดเกม</h3>
+    <p>ลากโฟลเดอร์เกม RPG Maker MV/MZ มาวางในหน้าต่างนี้ หรือลากไปวางบนไฟล์ <code>RPGM_Translator.bat</code> หรือกด "เลือกโฟลเดอร์เกม"
+    เกมที่แพ็กไว้ใน .exe ไฟล์เดียว ต้องแตกไฟล์ออกมาก่อน (ต้องมีโฟลเดอร์ <code>www\\data</code> หรือ <code>data</code>)</p>
+    <h3>2. แปล / แก้คำแปล</h3>
+    <ul><li>แท็บ <b>บทสนทนา / ฉาก</b> แบ่งตามแผนที่ และ event ในแผนที่ (กด ▶ เพื่อดู event ย่อย) รวมถึงเหตุการณ์ส่วนกลางและฉากต่อสู้</li>
+    <li>แท็บ <b>ข้อความอื่นๆ</b> แบ่งเป็นหมวด ตัวละคร อาชีพ สกิล ไอเท็ม อาวุธ ชุดเกราะ ศัตรู สถานะ ระบบ/เมนู ปลั๊กอิน</li>
+    <li>พิมพ์คำแปลในช่องขวา บันทึกอัตโนมัติ · <code>Ctrl+Enter</code> หรือ <code>Alt+↓</code> ไปช่องถัดไป · ปุ่ม → คัดลอกต้นฉบับ</li>
+    <li>ข้อความสีม่วงคือโค้ดควบคุม (เช่น <code>\\C[2]</code> สี, <code>\\N[1]</code> ชื่อตัวละคร) ต้องคงไว้ในคำแปล ถ้าหายจะมีคำเตือนสีแดง</li>
+    <li>ช่องว่าง = ใช้ข้อความเดิม</li></ul>
+    <h3>3. ให้ AI แปล (ChatGPT / Claude / Gemini)</h3>
+    <ul><li>กด <b>⬇ Export</b> เลือกฉาก/หมวดที่จะแปล ติ๊ก "เฉพาะที่ยังไม่แปล" แล้วกดคัดลอกทีละชุด ไปวางในแชท AI</li>
+    <li>คัดลอกคำตอบของ AI กลับมา กด <b>⬆ Import</b> แล้ววาง กดนำเข้า (ทำทีละชุดได้)</li>
+    <li>รูปแบบ CSV ใช้กับ Excel / Google Sheets ได้ (คอลัมน์ translation)</li></ul>
+    <h3>3.5 แปลอัตโนมัติทีละฉาก (Google / AI / Claude)</h3>
+    <ul><li>ติ๊กช่องหน้าชื่อฉากในแถบซ้าย แล้วกด <b>🤖 แปลที่ติ๊ก</b> หรือกด <b>🤖 แปลฉากนี้</b></li>
+    <li>กด <b>🌐 Google</b> ที่หัวข้อความแต่ละอัน เพื่อแปลเฉพาะข้อความนั้น หรือกด <b>🌐 แปลที่เหลือ</b> ให้ Google แปลเฉพาะข้อความที่ยังว่างอยู่ (ไม่ทับที่แปลเองไว้)</li>
+    <li>เลือกหลายฉาก: กดค้างที่ชื่อฉากในแถบซ้ายแล้วลากเมาส์ขึ้น/ลง (ถ้าแถวแรกติ๊กอยู่ = ยกเลิกแทน) · Shift+คลิก = ติ๊กเป็นช่วง · Ctrl+คลิก = ติ๊กทีละอัน</li>
+    <li><b>🖥️ AI ในเครื่อง / AI ฟรี</b>: Ollama, LM Studio (ฟรี รันบนการ์ดจอเครื่องนี้) หรือ Gemini, Groq (ฟรีรายวัน ใช้ key ของตัวเอง) วิธีตั้งค่าอยู่ในหน้าต่างแปลอัตโนมัติ เลือกผู้ให้บริการแล้วกด 📋 ดึงรายชื่อโมเดล > ทดสอบ</li>
+    <li>Claude ต้องใส่ API key (console.anthropic.com) คิดเงินตามใช้ มีประมาณราคาให้ก่อนเริ่ม</li>
+    <li>ถ้าแปลไม่ได้ จะมีรายงานว่าฉากไหน ข้อความไหน เพราะอะไร กด "ไปดู" ได้ (ดูย้อนหลังที่ ⋯ > รายงานปัญหา)</li></ul>
+    <h3>3.6 สมุดชื่อตัวละคร 📖</h3>
+    <ul><li>กด <b>📖 ชื่อตัวละคร</b> ใส่ชื่อต้นฉบับกับชื่อภาษาไทยที่ต้องการ (มีรายชื่อที่โปรแกรมเดาจากเกมให้กดเพิ่มได้เลย)</li>
+    <li>Google และ Claude จะใช้ชื่อเหล่านี้ทุกครั้ง · Export ให้ AI จะแนบรายชื่อไปด้วย · หมวดตัวละครจะเปลี่ยนตาม</li>
+    <li>ถ้าพิมพ์เองแล้วเขียนชื่อไม่ตรง จะมีคำเตือนสีเหลือง (ใช้ตัวกรอง "มีคำเตือน" หาได้)</li></ul>
+    <h3>4. ใส่คำแปลลงเกม</h3>
+    <p>กด <b>💾 ใส่คำแปลลงเกม</b> ไฟล์ต้นฉบับสำรองเป็น .bak เสมอ แล้วกด <b>▶ เล่น</b> เพื่อทดสอบ
+    เกมที่แตกไฟล์จาก .exe โปรแกรมจะสร้างโฟลเดอร์ <code>ชื่อเกม_TH</code> ที่เปิดเล่นได้ให้</p>
+    <h3>4.5 จัดข้อความให้พอดีกล่อง 📐</h3>
+    <ul><li>ตอนใส่คำแปลลงเกม บรรทัดที่ยาวเกินกล่องจะถูกตัดบรรทัดใหม่ (ตัดคำไทยไม่ให้ขาดกลางคำ วัดตามฟอนต์จริง) และถ้าบรรทัดเกินที่กล่องแสดงได้ จะแบ่งเป็นกล่องข้อความใหม่ (รูปหน้า/ชื่อเดิม)</li>
+    <li>ข้อความที่จะถูกจัดมีป้าย 📐 สีฟ้า กดเพื่อดูตัวอย่าง · คำแปลในโปรแกรมไม่ถูกเปลี่ยน · ปรับ/ปิดได้ที่ ⋯ > ตั้งค่า</li></ul>
+    <h3>อัปเดตโปรแกรม</h3>
+    <p>ถ้ามีเวอร์ชันใหม่ จะมีแถบแจ้งมุมขวาล่าง กด "อัปเดตเลย" โปรแกรมจะโหลดจาก GitHub แล้วเปิดใหม่เอง การตั้งค่าและคำแปลอยู่ครบ (ตรวจเองได้ที่ ⋯ > ตรวจหาอัปเดต)</p>
+    <h3>คำแปลเก็บที่ไหน</h3>
+    <p>ไฟล์ <code>translation_th.rpgmtr.json</code> ในโฟลเดอร์เกม (ข้าง www) ย้ายเครื่องก็คัดลอกไฟล์นี้ไปด้วย
+    เกมที่เคยแปลด้วยโปรแกรมเดิม (มีไฟล์ .bak) จะดึงคำแปลเดิมกลับมาให้อัตโนมัติตอนเปิดครั้งแรก หรือนำเข้าโฟลเดอร์ <code>texts_ชื่อเกม</code> จากเมนู ⋯</p>
+  </div>`, "", true);
+}
+
+// ------------------------------------------------------------------ Google แปลที่เหลือ
+function openGoogleRest() {
+  const todo = (list) => list.filter((e) => !(e.tr && e.tr.trim())).map((e) => e.id);
+  const v = S.view;
+  const opts = [];
+  if (S.checked.size) opts.push(["checked", "ฉากที่ติ๊กไว้ในแถบซ้าย", todo(checkedIds().map((i) => S.entries[i]))]);
+  opts.push(["view", "หน้าที่เปิดอยู่: " + viewTitle(), todo(currentEntries())]);
+  if (v && v.type === "sub") opts.push(["group", "ทั้ง " + S.groups[v.gid].name, todo(S.byGroup[v.gid])]);
+  opts.push(["dialog", "บทสนทนาทั้งหมด", todo(S.entries.filter((e) => S.groups[e.g].kind !== "other"))]);
+  opts.push(["all", "ทั้งเกม (รวมเมนู ไอเท็ม ฯลฯ)", todo(S.entries)]);
+  const def = (opts.find((o) => o[2].length) || opts[0])[0];
+  const body = modal("🌐 ให้ Google แปลข้อความที่ยังไม่ได้แปล", `
+    <p>สำหรับเก็บตกข้อความที่ยังว่างอยู่ หลังแปลเอง / ให้ AI แปลไปแล้ว · <b>ข้อความที่แปลไว้แล้วจะไม่ถูกแตะ</b></p>
+    <div class="field"><label class="h">แปลที่เหลือใน</label><div class="opts" style="flex-direction:column">
+    ${opts.map(([k, t, ids]) => `<label><input type="radio" name="grs" value="${k}" ${k === def ? "checked" : ""} ${ids.length ? "" : "disabled"}> ${esc(t)} — <b>เหลือ ${ids.length.toLocaleString()} ข้อความ</b></label>`).join("")}
+    </div></div>
+    <div class="muted small">ชื่อตัวละครใช้ตามสมุดชื่อตัวละคร 📖 (${(S.glossary || []).filter((g) => g[1]).length} ชื่อ)</div>`,
+    `<button class="btn primary" id="grGo">▶ เริ่มแปลด้วย Google</button>`);
+  $("#grGo").onclick = async () => {
+    const k = $("input[name=grs]:checked", body);
+    const o = k && opts.find((x) => x[0] === k.value);
+    if (!o || !o[2].length) { toast("ไม่มีข้อความที่ยังไม่แปล", "ok"); return; }
+    await flushSave();
+    try {
+      await api("/api/translate", { ids: o[2], engine: "google", overwrite: false });
+      jobModal("Google แปลที่เหลือ");
+    } catch (e) { toast(e.message, "err"); }
+  };
+}
+
+// ------------------------------------------------------------------ สมุดชื่อตัวละคร
+function setGlossary(items) {
+  S.glossary = items;
+  S.glossWarn = items.filter((g) => g[0] && g[1] && g[0].length >= 2).map((g) => [g[0], g[1]]).sort((a, b) => b[0].length - a[0].length);
+}
+function glossPrompt(text) {
+  const used = (S.glossary || []).filter((g) => g[1] && text.includes(g[0]));
+  if (!used.length) return "";
+  return "6. ชื่อตัวละคร/คำเฉพาะ ให้แปลตามนี้เสมอ:\n" + used.map((g) => `   ${g[0]} = ${g[1]}` + (g[2] ? ` (${g[2]})` : "")).join("\n") + "\n";
+}
+async function openGlossary() {
+  await flushSave();
+  let r;
+  try { r = await api("/api/glossary", {}); } catch (e) { toast(e.message, "err"); return; }
+  let items = r.glossary.map((g) => [...g]);
+  let cands = r.candidates;
+  const body = modal("📖 สมุดชื่อตัวละคร", `
+    <p class="muted small" style="margin-top:0">ชื่อที่ใส่ไว้ที่นี่ Google / Claude จะใช้ทุกครั้ง, Export ให้ AI จะแนบไปด้วย, ชื่อในหมวดตัวละครจะเปลี่ยนตาม
+    และถ้าพิมพ์เองแล้วชื่อไม่ตรง จะมีคำเตือน</p>
+    <div class="gl-wrap">
+      <div class="gl-col">
+        <div class="gl-head"><b>ชื่อที่จำไว้</b> <span class="muted small" id="glCount"></span>
+          <input id="glFilter" placeholder="ค้นหา..." spellcheck="false"></div>
+        <table class="gl"><thead><tr><th>ต้นฉบับ</th><th>ภาษาไทย</th><th>หมายเหตุ</th><th></th></tr></thead><tbody id="glBody"></tbody></table>
+        <button class="btn small" id="glAdd">＋ เพิ่มชื่อ</button>
+      </div>
+      <div class="gl-col">
+        <div class="gl-head"><b>ชื่อที่พบในเกม</b> <span class="muted small">(กด ＋ เพื่อเพิ่ม)</span>
+          <button class="btn small" id="glAddAll" title="เพิ่มชื่อจากฐานข้อมูลตัวละครทั้งหมด">＋ ตัวละครทั้งหมด</button></div>
+        <div class="gl-cands" id="glCands"></div>
+      </div>
+    </div>`,
+    `<span class="muted small" id="glInfo" style="margin-right:auto"></span><button class="btn" id="glCancel">ยกเลิก</button><button class="btn primary" id="glSave">💾 บันทึก</button>`, true);
+  const draw = () => {
+    const q = $("#glFilter").value.trim().toLowerCase();
+    $("#glBody").innerHTML = items.map((g, i) => (q && !g.join(" ").toLowerCase().includes(q)) ? "" : `<tr data-i="${i}">
+      <td><input class="gl-o" value="${esc(g[0])}" spellcheck="false"></td>
+      <td><input class="gl-t" value="${esc(g[1])}" placeholder="ชื่อภาษาไทย" spellcheck="false"></td>
+      <td><input class="gl-n" value="${esc(g[2] || "")}" placeholder="เช่น นางเอก, พูดลงท้ายค่ะ" spellcheck="false"></td>
+      <td><button class="btn small icon gl-del" title="ลบ">✕</button></td></tr>`).join("") ||
+      `<tr><td colspan="4" class="muted small" style="padding:10px">ยังไม่มีชื่อ กด ＋ จากรายการขวา หรือ ＋ เพิ่มชื่อ</td></tr>`;
+    $("#glCount").textContent = `(${items.length})`;
+    const have = new Set(items.map((g) => g[0]));
+    const cs = cands.filter((c) => !have.has(c.o));
+    $("#glCands").innerHTML = cs.map((c) => `<div class="gl-cand" data-o="${esc(c.o)}">
+      <button class="btn small gl-pick" title="เพิ่มลงสมุด">＋</button>
+      <span class="gl-name">${esc(c.o)}</span>${c.th ? `<span class="gl-th">= ${esc(c.th)}</span>` : ""}
+      <span class="muted small">${esc(c.src)} · ${c.n} ครั้ง</span></div>`).join("") || `<div class="muted small">ไม่พบชื่อเพิ่มเติม</div>`;
+  };
+  const readInputs = () => {
+    for (const tr of $$("#glBody tr[data-i]")) {
+      const g = items[+tr.dataset.i];
+      g[0] = $(".gl-o", tr).value.trim(); g[1] = $(".gl-t", tr).value.trim(); g[2] = $(".gl-n", tr).value.trim();
+    }
+  };
+  draw();
+  $("#glFilter").oninput = () => { readInputs(); draw(); };
+  $("#glAdd").onclick = () => {
+    readInputs(); $("#glFilter").value = ""; items.push(["", "", ""]); draw();
+    const rows = $$("#glBody tr[data-i]"); const last = rows[rows.length - 1]; if (last) $(".gl-o", last).focus();
+  };
+  $("#glAddAll").onclick = () => {
+    readInputs();
+    const have = new Set(items.map((g) => g[0]));
+    for (const c of cands) if (c.src === "ตัวละคร" && !have.has(c.o)) items.push([c.o, c.th || "", ""]);
+    draw();
+  };
+  $("#glBody").addEventListener("click", (ev) => {
+    const d = ev.target.closest(".gl-del"); if (!d) return;
+    readInputs(); items.splice(+d.closest("tr").dataset.i, 1); draw();
+  });
+  $("#glCands").addEventListener("click", (ev) => {
+    const row = ev.target.closest(".gl-cand"); if (!row) return;
+    readInputs();
+    const c = cands.find((x) => x.o === row.dataset.o);
+    items.push([c.o, c.th || "", ""]);
+    draw();
+    const rows = $$("#glBody tr[data-i]"); const last = rows[rows.length - 1];
+    if (last) { const t = $(".gl-t", last); t.focus(); last.scrollIntoView({ block: "nearest" }); }
+  });
+  $("#glCancel").onclick = closeModal;
+  $("#glSave").onclick = async () => {
+    readInputs();
+    const clean = items.filter((g) => g[0]);
+    const noTh = clean.filter((g) => !g[1]).length;
+    try {
+      const res = await api("/api/glossary", { items: clean });
+      setGlossary(res.glossary);
+      const n = Object.keys(res.changed).length;
+      applyChanged(res.changed);
+      closeModal();
+      renderList();
+      toast(`บันทึกสมุดชื่อแล้ว ${res.glossary.length} ชื่อ` + (n ? ` · แก้ชื่อในหมวดตัวละคร ${n} ช่อง` : "") + (noTh ? ` · ${noTh} ชื่อยังไม่มีภาษาไทย (ยังไม่ถูกใช้)` : ""), "ok", 6000);
+    } catch (e) { toast(e.message, "err"); }
+  };
+}
+
+// ------------------------------------------------------------------ ลากวาง
+function bindDrop() {
+  let depth = 0;
+  const ov = $("#dropOverlay");
+  document.addEventListener("dragenter", (e) => { e.preventDefault(); depth++; ov.classList.remove("hidden"); $("#dropzone").classList.add("over"); });
+  document.addEventListener("dragleave", (e) => { depth--; if (depth <= 0) { depth = 0; ov.classList.add("hidden"); $("#dropzone").classList.remove("over"); } });
+  document.addEventListener("dragover", (e) => { e.preventDefault(); });
+  document.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    depth = 0; ov.classList.add("hidden"); $("#dropzone").classList.remove("over");
+    if (S.mode === "window") return; // หน้าต่างโปรแกรมส่ง path เต็มมาทาง nativeDrop
+    const items = Array.from(e.dataTransfer.items || []);
+    const ent = items[0] && items[0].webkitGetAsEntry ? items[0].webkitGetAsEntry() : null;
+    const file = e.dataTransfer.files[0];
+    if (ent && ent.isFile && file && /\.(txt|csv|json)$/i.test(file.name) && S.proj) {
+      const text = await file.text();
+      const fmt = /\.csv$/i.test(file.name) ? "csv" : /\.json$/i.test(file.name) ? "json" : null;
+      try { afterImport(await api("/api/import", { content: text, fmt })); } catch (er) { toast(er.message, "err"); }
+      return;
+    }
+    toast(`โหมดเบราว์เซอร์รู้แค่ชื่อโฟลเดอร์ "${file ? file.name : ""}" ไม่รู้ที่อยู่เต็ม\nให้กด "เลือกโฟลเดอร์เกม" หรือวางที่อยู่โฟลเดอร์ในช่อง หรือลากโฟลเดอร์ไปวางบนไฟล์ RPGM_Translator.bat`, "err", 9000);
+  });
+}
+window.nativeDrop = (paths) => {
+  if (!paths || !paths.length) { toast("อ่านที่อยู่ของสิ่งที่ลากมาไม่ได้ ลองกด 'เลือกโฟลเดอร์เกม'", "err"); return; }
+  openGame(paths[0]);
+};
+
+// ------------------------------------------------------------------ ผูกปุ่ม
+function bindStatic() {
+  bindDrop();
+  $("#btnPick").onclick = async () => {
+    const r = await api("/api/pick", { kind: "folder" }).catch((e) => ({ error: e.message }));
+    if (r.path) openGame(r.path);
+    else if (!r.error && S.mode !== "window" && !navigator.userAgent.includes("Windows")) toast("เลือกโฟลเดอร์ไม่ได้ในระบบนี้ ให้วางที่อยู่โฟลเดอร์ในช่องด้านล่าง", "err");
+  };
+  $("#btnOpenPath").onclick = () => openGame($("#pathInput").value.trim().replace(/^"|"$/g, ""));
+  $("#pathInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#btnOpenPath").click(); });
+  $("#tree").addEventListener("click", onTreeClick);
+  $("#tree").addEventListener("mousedown", onTreeMouseDown);
+  document.addEventListener("mousemove", onTreeMouseMove);
+  document.addEventListener("mouseup", onTreeMouseUp);
+  $("#btnCheckAll").onclick = selectAllVisible;
+  $("#btnCheckTodo").onclick = selectTodo;
+  $("#btnCheckTr").onclick = () => openTranslate("checked");
+  $("#btnCheckEx").onclick = () => openExport("checked");
+  $("#btnCheckClear").onclick = () => { S.checked.clear(); renderTree(); };
+  $("#btnTrView").onclick = () => openTranslate("view");
+  $("#btnGRest").onclick = openGoogleRest;
+  $("#btnGloss").onclick = openGlossary;
+  $$(".tab").forEach((b) => (b.onclick = () => {
+    setTab(b.dataset.tab);
+    const g = S.proj.groups.find((x) => (S.tab === "dialog" ? x.kind !== "other" : x.kind === "other"));
+    if (g) showGroup(g.id);
+  }));
+  $("#sideFilter").addEventListener("input", renderTree);
+  const list = $("#list");
+  list.addEventListener("input", onListInput);
+  list.addEventListener("click", onListClick);
+  list.addEventListener("keydown", onListKey);
+  list.addEventListener("focusin", onListFocus);
+  list.addEventListener("scroll", () => {
+    if (S.rendered < S.viewList.length && list.scrollTop + list.clientHeight > list.scrollHeight - 600) renderMore();
+  });
+  $$("#segFilter button").forEach((b) => (b.onclick = () => {
+    $$("#segFilter button").forEach((x) => x.classList.toggle("active", x === b));
+    S.filter = b.dataset.f;
+    renderList();
+  }));
+  $("#searchInput").addEventListener("input", onSearch);
+  $("#btnReplace").onclick = () => $("#replaceBar").classList.toggle("hidden");
+  $("#btnDoReplace").onclick = doReplace;
+  $("#btnExport").onclick = () => openExport();
+  $("#btnImport").onclick = openImport;
+  $("#btnGoogle").onclick = () => openTranslate();
+  $("#btnApply").onclick = openApply;
+  $("#jobBadge").onclick = () => jobModal(S.job ? S.job.title : "งาน");
+  $("#btnPlay").onclick = () => api("/api/play", {}).then((r) => toast("เปิดเกม: " + r.path, "ok")).catch((e) => toast(e.message, "err", 7000));
+  $("#btnMore").onclick = (e) => { e.stopPropagation(); $("#moreMenu").classList.toggle("hidden"); };
+  document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) $("#moreMenu").classList.add("hidden"); });
+  $$("#moreMenu button").forEach((b) => (b.onclick = () => onMore(b.dataset.act)));
+  $("#modalClose").onclick = closeModal;
+  $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("#modal").classList.contains("hidden")) closeModal();
+    if (e.key === "s" && e.ctrlKey) { e.preventDefault(); flushSave(); }
+    if (e.key === "f" && e.ctrlKey && S.proj) { e.preventDefault(); $("#searchInput").focus(); }
+  });
+}
+
+init().catch((e) => toast("เริ่มโปรแกรมไม่สำเร็จ: " + e.message, "err", 15000));

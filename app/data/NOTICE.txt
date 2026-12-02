@@ -1,0 +1,2 @@
+words_th.txt: Thai word list from PyThaiNLP (https://github.com/PyThaiNLP/pythainlp), Apache License 2.0.
+font_widths.json: glyph advance widths measured from ../gamefix/RPGMTR_Thai.ttf (Noto Sans Thai, SIL OFL 1.1).

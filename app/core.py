@@ -1,0 +1,657 @@
+# -*- coding: utf-8 -*-
+"""โมเดลโปรเจกต์แปลเกม RPG Maker MV/MZ: ดึงข้อความ จัดกลุ่ม เก็บคำแปล ใส่กลับเข้าเกม"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import threading
+import time
+
+import fit
+import rpgmaker
+
+PROJECT_FILE = "translation_th.rpgmtr.json"
+PROJECT_VERSION = 1
+
+# หมวดของข้อความที่ไม่ใช่บทสนทนา
+DB_CATS = {
+    "Actors.json": ("actors", "ตัวละคร"),
+    "Classes.json": ("classes", "อาชีพ"),
+    "Skills.json": ("skills", "สกิล"),
+    "Items.json": ("items", "ไอเท็ม"),
+    "Weapons.json": ("weapons", "อาวุธ"),
+    "Armors.json": ("armors", "ชุดเกราะ"),
+    "Enemies.json": ("enemies", "ศัตรู"),
+    "States.json": ("states", "สถานะ"),
+    "System.json": ("system", "ระบบ / เมนู"),
+}
+OTHER_CATS = [
+    ("actors", "ตัวละคร"), ("classes", "อาชีพ"), ("skills", "สกิล"), ("items", "ไอเท็ม"),
+    ("weapons", "อาวุธ"), ("armors", "ชุดเกราะ"), ("enemies", "ศัตรู"), ("states", "สถานะ"),
+    ("system", "ระบบ / เมนู"), ("mapnames", "ชื่อแผนที่"),
+    ("plugins", "ปลั๊กอิน (js)"),
+]
+SYSTEM_SUB = {
+    "gameTitle": "ชื่อเกม", "currencyUnit": "หน่วยเงิน", "armorTypes": "ชนิดชุดเกราะ",
+    "elements": "ธาตุ", "equipTypes": "ช่องสวมใส่", "skillTypes": "ชนิดสกิล", "weaponTypes": "ชนิดอาวุธ",
+    "basic": "คำพื้นฐาน (เลเวล HP MP)", "commands": "คำสั่งเมนู", "params": "ค่าสถานะ",
+    "messages": "ข้อความระบบ",
+}
+FIELD_TH = {"name": "ชื่อ", "nickname": "ฉายา", "profile": "โปรไฟล์", "description": "คำอธิบาย",
+            "message1": "ข้อความ 1", "message2": "ข้อความ 2", "message3": "ข้อความ 3", "message4": "ข้อความ 4"}
+THAI_RE = re.compile(r"[฀-๿]")
+HEADER_RE = re.compile(r"^\s*<<<\s*(\d+)\s*(?:\|[^>\n]*)?>>>[ \t]*(.*)$")
+
+
+def sha1(s: str) -> str:
+    return hashlib.sha1(s.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def loc_key(rel: str, loc: dict) -> str:
+    return rel.replace("\\", "/") + "|" + json.dumps(loc, sort_keys=True, ensure_ascii=False)
+
+
+def read_json(fp):
+    text, _ = rpgmaker.read_text_file(fp)
+    return json.loads(text)
+
+
+class Project:
+    def __init__(self, path: str):
+        path = os.path.abspath(path)
+        if os.path.isfile(path):
+            path = os.path.dirname(path)
+        www = rpgmaker.find_rpg_www(path)
+        if not www:
+            if rpgmaker.looks_like_packed_rpg(path):
+                raise ValueError("เกมนี้ถูกแพ็กรวมไว้ในไฟล์ .exe ต้องแตกไฟล์ออกมาก่อน "
+                                 "(ให้มีโฟลเดอร์ www\\data หรือ data) แล้วลากโฟลเดอร์ที่แตกแล้วมาวาง")
+            if any(f.lower().endswith((".rgss3a", ".rgss2a", ".rgssad")) for f in os.listdir(path)) or \
+                    os.path.isdir(os.path.join(path, "Data")) and any(
+                        f.lower().endswith((".rvdata2", ".rvdata", ".rxdata")) for f in os.listdir(os.path.join(path, "Data"))):
+                raise ValueError("นี่คือเกม RPG Maker VX / VX Ace / XP ตอนนี้โปรแกรมรองรับเฉพาะ MV และ MZ")
+            raise ValueError("ไม่พบไฟล์เกม RPG Maker MV/MZ ในโฟลเดอร์นี้ (ต้องมี data\\System.json)")
+        self.root = path
+        self.www = www
+        self.app_dir = os.path.dirname(www) if os.path.basename(www).lower() == "www" else www
+        self.engine = "MZ" if os.path.isfile(os.path.join(www, "js", "rmmz_core.js")) else "MV"
+        self.lock = threading.RLock()
+        self.entries: list[dict] = []
+        self.groups: list[dict] = []
+        self.tr: dict[str, str] = {}      # key -> คำแปล
+        self.memory: dict[str, str] = {}  # ข้อความต้นฉบับ -> คำแปล (ใช้เติมให้ข้อความที่ซ้ำกัน)
+        self.title = ""
+        self.glossary: list[list[str]] = []  # [ต้นฉบับ, ไทย, หมายเหตุ] ชื่อตัวละคร/คำเฉพาะ
+        self.fit_user: dict = {}  # ตั้งค่าจัดข้อความให้พอดีกล่อง (ปรับเอง)
+        self.load_errors: list[str] = []
+        self._extract()
+        self._load()
+
+    # ------------------------------------------------------------ ดึงข้อความ
+    @property
+    def project_path(self) -> str:
+        return os.path.join(self.app_dir, PROJECT_FILE)
+
+    def _extract(self) -> None:
+        data_dir = os.path.join(self.www, "data")
+        map_names = {}
+        map_order = {}
+        try:
+            infos = read_json(rpgmaker.src_of(os.path.join(data_dir, "MapInfos.json")))
+            for mi in infos:
+                if mi:
+                    map_names[mi["id"]] = mi.get("name") or ""
+                    map_order[mi["id"]] = mi.get("order", mi["id"])
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            sysd = read_json(rpgmaker.src_of(os.path.join(data_dir, "System.json")))
+            self.title = sysd.get("gameTitle") or ""
+        except Exception:  # noqa: BLE001
+            pass
+        if not self.title:
+            self.title = os.path.basename(self.root.rstrip("\\/"))
+
+        groups: dict[str, dict] = {}
+
+        def group(gid, kind, name, order, cat=None):
+            if gid not in groups:
+                groups[gid] = {"id": gid, "kind": kind, "name": name, "order": order, "cat": cat, "subs": []}
+            return groups[gid]
+
+        for rel in rpgmaker.list_targets(self.www):
+            fname = os.path.basename(rel)
+            fp = os.path.join(self.www, rel)
+            try:
+                if rel.endswith(".json"):
+                    data = read_json(rpgmaker.src_of(fp))
+                    ents = rpgmaker.extract_json(fname, data)
+                else:
+                    data = None
+                    ents = rpgmaker.extract_target(self.www, rel)
+            except Exception as e:  # noqa: BLE001
+                self.load_errors.append(f"{rel}: {e}")
+                continue
+            # ลำดับของรายการคำสั่ง event + คอมเมนต์ (ใช้บอกฉาก) + ข้อมูลหน้าคน
+            list_meta = {}
+            if data is not None:
+                for lidx, (lpath, lst, elabel) in enumerate(rpgmaker.iter_event_lists(fname, data)):
+                    list_meta[json.dumps(lpath)] = (lidx, elabel, lst)
+            m = re.match(r"Map(\d+)\.json$", fname)
+            for e in ents:
+                loc = e["loc"]
+                t = loc["t"]
+                key = loc_key(rel, loc)
+                ent = {"key": key, "file": rel, "t": t, "text": e["text"], "label": e["label"],
+                       "speaker": "", "ctx": "", "sort": (0, 0, 0)}
+                lp = json.dumps(loc["list"]) if "list" in loc else None
+                meta = list_meta.get(lp) if lp else None
+                if meta:
+                    lidx, elabel, lst = meta
+                    ent["sort"] = (1, lidx, loc["i"])
+                    ent["sub"] = elabel
+                    ent["ctx"] = self._context(lst, loc["i"])
+                    if t == "msg" and loc.get("code") == 401:
+                        ent["speaker"] = self._speaker(lst, loc["i"])
+                        hd = lst[loc["i"] - 1] if loc["i"] > 0 else {}
+                        ent["face"] = bool(hd.get("code") == 101 and (hd.get("parameters") or [""])[0])
+                # จัดหมวด
+                if m and t != "field":
+                    mid = int(m.group(1))
+                    nm = map_names.get(mid, "")
+                    g = group(f"map{mid:03d}", "map", f"{mid:03d} {nm}".strip(), (0, map_order.get(mid, mid)))
+                elif m:
+                    g = group("mapnames", "other", "ชื่อแผนที่", (9, 9), "mapnames")
+                    ent["label"] = f"แผนที่ {int(m.group(1)):03d} {map_names.get(int(m.group(1)), '')}"
+                elif fname == "CommonEvents.json":
+                    g = group("ce", "ce", "เหตุการณ์ส่วนกลาง (Common Events)", (1, 0))
+                elif fname == "Troops.json":
+                    g = group("troops", "troop", "ฉากต่อสู้ (Troops)", (2, 0))
+                elif fname in DB_CATS:
+                    cid, cname = DB_CATS[fname]
+                    g = group(cid, "other", cname, (9, list(DB_CATS).index(fname)), cid)
+                    ent["label"] = self._db_label(fname, loc, data, e["label"])
+                    if fname == "System.json":
+                        p0 = loc["path"][0]
+                        ent["sub"] = SYSTEM_SUB.get(loc["path"][1] if p0 == "terms" else p0, p0)
+                    elif loc["path"][1] in FIELD_TH:
+                        ent["sub"] = FIELD_TH[loc["path"][1]]
+                        ent["sort"] = (2, list(FIELD_TH).index(loc["path"][1]), loc["path"][0])
+                else:
+                    g = group("plugins", "other", "ปลั๊กอิน (js)", (9, 99), "plugins")
+                    ent["sub"] = fname
+                ent["group"] = g["id"]
+                self.entries.append(ent)
+        # เรียงตามลำดับเกม
+        order = {gid: g["order"] for gid, g in groups.items()}
+        self.entries.sort(key=lambda e: (order[e["group"]], e["group"], e["file"], e["sort"]))
+        for i, e in enumerate(self.entries):
+            e["id"] = i
+            del e["sort"]
+        # sub groups (event) สำหรับแถบซ้าย
+        for e in self.entries:
+            g = groups[e["group"]]
+            sub = e.get("sub") or ""
+            if not g["subs"] or g["subs"][-1]["name"] != sub:
+                g["subs"].append({"name": sub, "first": e["id"], "count": 0})
+            g["subs"][-1]["count"] += 1
+        self.groups = sorted(groups.values(), key=lambda g: g["order"])
+        for g in self.groups:
+            g.pop("order", None)
+        self.by_key = {e["key"]: e for e in self.entries}
+
+    @staticmethod
+    def _speaker(lst, i) -> str:
+        j = i - 1
+        while j >= 0 and lst[j].get("code") in (0,):
+            j -= 1
+        if j >= 0 and lst[j].get("code") == 101:
+            p = lst[j].get("parameters") or []
+            name = p[4] if len(p) > 4 and isinstance(p[4], str) else ""
+            face = p[0] if p and isinstance(p[0], str) else ""
+            if name:
+                return name
+            if face:
+                return f"[{face}{'' if len(p) < 2 else ' ' + str(p[1])}]"
+        return ""
+
+    @staticmethod
+    def _context(lst, i) -> str:
+        """คอมเมนต์ (108/408) ที่อยู่ก่อนหน้าข้อความ ใช้เป็นหัวข้อฉาก"""
+        j = i - 1
+        steps = 0
+        while j >= 0 and steps < 3:
+            c = lst[j].get("code")
+            if c == 408:
+                j -= 1
+                continue
+            if c == 108:
+                lines = [(lst[j].get("parameters") or [""])[0]]
+                k = j + 1
+                while k < len(lst) and lst[k].get("code") == 408:
+                    lines.append((lst[k].get("parameters") or [""])[0])
+                    k += 1
+                return "\n".join(str(x) for x in lines)[:200]
+            if c in (401, 405, 102, 402, 403, 404):
+                return ""
+            j -= 1
+            steps += 1
+        return ""
+
+    @staticmethod
+    def _db_label(fname, loc, data, fallback) -> str:
+        path = loc["path"]
+        if fname == "System.json":
+            return fallback.replace("System ", "")
+        try:
+            item = data[path[0]]
+            name = item.get("name") or ""
+            return f"#{path[0]} {name}" if path[1] != "name" else f"#{path[0]}"
+        except Exception:  # noqa: BLE001
+            return fallback
+
+    # ------------------------------------------------------------ คำแปล
+    def _load(self) -> None:
+        if os.path.isfile(self.project_path):
+            try:
+                with open(self.project_path, encoding="utf-8") as f:
+                    pdata = json.load(f)
+                self.glossary = [list(g)[:3] + [""] * (3 - len(g)) for g in pdata.get("glossary", []) if g and g[0]]
+                self.fit_user = pdata.get("fit") or {}
+                stale = []
+                for key, (orig, tr) in pdata.get("tr", {}).items():
+                    if tr:
+                        self.memory.setdefault(orig, tr)
+                    e = self.by_key.get(key)
+                    if e and e["text"] == orig:
+                        self.tr[key] = tr
+                    else:
+                        stale.append((orig, tr))
+                # ข้อความที่ตำแหน่งเปลี่ยน (เกมอัปเดต) -> จับคู่ด้วยต้นฉบับ
+                if stale:
+                    for e in self.entries:
+                        if e["key"] not in self.tr and e["text"] in self.memory:
+                            self.tr[e["key"]] = self.memory[e["text"]]
+            except Exception as ex:  # noqa: BLE001
+                self.load_errors.append(f"อ่านไฟล์โปรเจกต์ไม่ได้: {ex}")
+        elif self._has_any_backup():
+            n = self.recover_from_game()
+            if n:
+                self.recovered = n
+                self.save()
+
+    def _has_any_backup(self) -> bool:
+        for f in os.listdir(os.path.join(self.www, "data")):
+            if f.endswith(rpgmaker.BACKUP_EXT):
+                return True
+        return False
+
+    def recover_from_game(self) -> int:
+        """เกมที่เคยแปลด้วยโปรแกรมเดิม (มีไฟล์ .bak): ดึงคำแปลจากไฟล์เกมปัจจุบันกลับมา"""
+        by_file: dict[str, list[dict]] = {}
+        for e in self.entries:
+            by_file.setdefault(e["file"], []).append(e)
+        n = 0
+        for rel, ents in by_file.items():
+            fp = os.path.join(self.www, rel)
+            if not os.path.isfile(fp + rpgmaker.BACKUP_EXT) or not rel.endswith(".json"):
+                continue
+            try:
+                cur = rpgmaker.extract_json(os.path.basename(rel), read_json(fp))
+                orig = rpgmaker.extract_json(os.path.basename(rel), read_json(fp + rpgmaker.BACKUP_EXT))
+            except Exception:  # noqa: BLE001
+                continue
+            for kinds in (("field", "param", "choice", "msg"), ("script",)):
+                a = [x for x in orig if x["loc"]["t"] in kinds]
+                b = [x for x in cur if x["loc"]["t"] in kinds]
+                if len(a) != len(b) or any(x["loc"]["t"] != y["loc"]["t"] for x, y in zip(a, b)):
+                    continue
+                for x, y in zip(a, b):
+                    if x["text"] != y["text"]:
+                        key = loc_key(rel, x["loc"])
+                        if key in self.by_key:
+                            self.tr[key] = y["text"]
+                            n += 1
+        return n
+
+    def save(self) -> None:
+        with self.lock:
+            out = {"version": PROJECT_VERSION, "game": self.title, "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "glossary": self.glossary, "fit": self.fit_user,
+                   "tr": {k: [self.by_key[k]["text"], v] for k, v in self.tr.items() if k in self.by_key and v}}
+            tmp = self.project_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(out, f, ensure_ascii=False, indent=0)
+            os.replace(tmp, self.project_path)
+
+    def set_tr(self, changes: dict) -> int:
+        """changes: {id: คำแปล}"""
+        n = 0
+        with self.lock:
+            for sid, tr in changes.items():
+                i = int(sid)
+                if not (0 <= i < len(self.entries)):
+                    continue
+                e = self.entries[i]
+                tr = (tr or "").replace("\r\n", "\n").replace("\r", "\n")
+                if tr.strip() == "":
+                    self.tr.pop(e["key"], None)
+                else:
+                    self.tr[e["key"]] = tr
+                n += 1
+        return n
+
+    def info(self) -> dict:
+        return {
+            "title": self.title, "root": self.root, "www": self.www, "engine": self.engine,
+            "groups": self.groups, "other_cats": OTHER_CATS, "errors": self.load_errors,
+            "recovered": getattr(self, "recovered", 0),
+            "glossary": self.glossary,
+            "fit": self.fit_cfg(), "fit_widths": fit.width_table(),
+            "entries": [{"id": e["id"], "g": e["group"], "t": e["t"], "s": e.get("sub", ""), "l": e["label"],
+                         "sp": e["speaker"], "c": e["ctx"], "o": e["text"], "tr": self.tr.get(e["key"], ""),
+                         **({"f": 1} if e.get("face") else {}), **({"sc": 1} if '"code": 405' in e["key"] or '"code":405' in e["key"] else {})}
+                        for e in self.entries],
+        }
+
+    # ------------------------------------------------------------ จัดข้อความให้พอดีกล่อง
+    def fit_cfg(self) -> dict:
+        return fit.resolve(self.www, self.fit_user)
+
+    def fit_preview(self, i: int, text: str) -> list[list[str]]:
+        e = self.entries[i]
+        cfg = self.fit_cfg()
+        if e["t"] != "msg":
+            return [text.split("\n")]
+        loc = json.loads(e["key"].split("|", 1)[1])
+        face = bool(e.get("face"))
+        return fit.fit_msg_for(cfg, text, face, scroll=loc.get("code") == 405)
+
+    # ------------------------------------------------------------ ชื่อตัวละคร
+    def glossary_pairs(self) -> list[tuple[str, str]]:
+        """คู่ (ต้นฉบับ, ไทย) สำหรับเครื่องแปล: ที่ผู้ใช้ตั้งไว้ก่อน แล้วตามด้วยชื่อตัวละครที่แปลในหมวดตัวละคร"""
+        out = {}
+        for o, t, *_ in self.glossary:
+            if o and t:
+                out[o] = t
+        for e in self.entries:
+            if e["group"] == "actors" and e["key"].endswith('"name"], "t": "field"}') and self.tr.get(e["key"]) \
+                    and len(e["text"]) >= 2 and "/" not in e["text"]:
+                out.setdefault(e["text"], self.tr[e["key"]])
+        return sorted(out.items(), key=lambda x: -len(x[0]))
+
+    def glossary_candidates(self) -> list[dict]:
+        """เดาชื่อตัวละครจากเกม: ชื่อในฐานข้อมูลตัวละคร ชื่อผู้พูด (MZ) และ 【ชื่อ】 / ชื่อ「 ในบทพูด"""
+        found: dict[str, dict] = {}
+
+        def add(name, src):
+            name = name.strip().strip("　")
+            if not name or len(name) > 20 or not re.search(r"[^\W\d_]", name) or name.startswith("\\"):
+                return
+            d = found.setdefault(name, {"o": name, "src": src, "n": 0})
+            if src == "ตัวละคร" and d["src"] != "ตัวละคร":
+                d["src"] = src
+        for e in self.entries:
+            if e["group"] == "actors" and e["key"].endswith('"name"], "t": "field"}'):
+                for part in re.split(r"[/／]", e["text"]):
+                    add(part, "ตัวละคร")
+            if e["t"] == "param" and "ชื่อผู้พูด" in e["label"]:
+                add(e["text"], "ชื่อผู้พูด")
+            if e["t"] == "msg":
+                first = e["text"].split("\n", 1)[0]
+                m = re.match(r"^\s*[【\[]([^】\]\n]{1,16})[】\]]", first)
+                if m:
+                    add(m.group(1), "【ชื่อ】ในบทพูด")
+                m = re.match(r"^([^\s「『（(：:]{1,10})[「『]", first)
+                if m:
+                    add(m.group(1), "ชื่อ「ในบทพูด")
+        texts = [e["text"] for e in self.entries]
+        for name, d in found.items():
+            d["n"] = sum(1 for t in texts if name in t)
+        have = {g[0] for g in self.glossary}
+        tr_of = dict(self.glossary_pairs())
+        out = [dict(d, th=tr_of.get(d["o"], "")) for d in found.values() if d["o"] not in have and d["n"] > 0]
+        out.sort(key=lambda d: (d["src"] != "ตัวละคร", -d["n"]))
+        return out[:300]
+
+    # ------------------------------------------------------------ export / import
+    def select(self, ids=None, only_untranslated=False) -> list[dict]:
+        ents = self.entries if ids is None else [self.entries[i] for i in ids if 0 <= i < len(self.entries)]
+        if only_untranslated:
+            ents = [e for e in ents if not self.tr.get(e["key"])]
+        return ents
+
+    def export_text(self, ents, fmt: str = "txt", with_tr: bool = False, speaker: bool = True) -> str:
+        if fmt == "json":
+            return json.dumps([{"id": e["id"], "context": self._ctx_line(e), "original": e["text"],
+                                "translation": self.tr.get(e["key"], "")} for e in ents],
+                              ensure_ascii=False, indent=1)
+        if fmt == "csv":
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(["id", "context", "original", "translation"])
+            for e in ents:
+                w.writerow([e["id"], self._ctx_line(e), e["text"], self.tr.get(e["key"], "")])
+            return buf.getvalue()
+        out = []
+        for e in ents:
+            text = self.tr.get(e["key"]) if with_tr and self.tr.get(e["key"]) else e["text"]
+            sp = e["speaker"].strip("[]").rsplit(" ", 1)[0] if speaker and e["speaker"] else ""
+            out.append(f"<<<{e['id']}|{sp}>>>" if sp else f"<<<{e['id']}>>>")
+            out.append(text)
+        return "\n".join(out) + "\n"
+
+    def _ctx_line(self, e) -> str:
+        parts = [e["label"]]
+        if e["speaker"]:
+            parts.append("ผู้พูด " + e["speaker"])
+        return " | ".join(parts)
+
+    def import_text(self, content: str, fmt: str | None = None) -> dict:
+        content = content.replace("\r\n", "\n").replace("\r", "\n").lstrip("﻿")
+        if fmt is None:
+            s = content.lstrip()
+            if any(HEADER_RE.match(ln) for ln in content.split("\n")):
+                fmt = "txt"
+            elif s.startswith("[") or s.startswith("{"):
+                fmt = "json"
+            else:
+                fmt = "csv"
+        pairs: dict[int, str] = {}
+        if fmt == "json":
+            data = json.loads(content)
+            if isinstance(data, dict):
+                data = [{"id": k, "translation": v} for k, v in data.items()]
+            for row in data:
+                tr = row.get("translation") or row.get("th") or row.get("text") or ""
+                pairs[int(row["id"])] = tr
+        elif fmt == "csv":
+            rows = list(csv.reader(io.StringIO(content)))
+            head = [h.strip().lower() for h in rows[0]] if rows else []
+            ti = head.index("translation") if "translation" in head else (3 if len(head) > 3 else len(head) - 1)
+            ii = head.index("id") if "id" in head else 0
+            for r in rows[1:]:
+                if len(r) > max(ii, ti) and r[ii].strip().isdigit():
+                    pairs[int(r[ii])] = r[ti]
+        else:
+            cur = None
+            buf: list[str] = []
+            for line in content.split("\n"):
+                if line.strip().startswith("```"):
+                    continue
+                m = HEADER_RE.match(line)
+                if m:
+                    if cur is not None:
+                        pairs[cur] = "\n".join(buf)
+                    cur = int(m.group(1))
+                    buf = [m.group(2)] if m.group(2).strip() else []
+                elif cur is not None:
+                    buf.append(line)
+            if cur is not None:
+                pairs[cur] = "\n".join(buf)
+        changed = {}
+        skipped_same = 0
+        for i, tr in pairs.items():
+            if not (0 <= i < len(self.entries)):
+                continue
+            tr = tr.strip("\n")
+            e = self.entries[i]
+            # ตัดบรรทัดว่างท้ายที่ AI ชอบเติม แต่คงบรรทัดว่างกลางข้อความ
+            if not tr.strip():
+                continue
+            if tr == e["text"]:
+                skipped_same += 1
+                continue
+            changed[i] = tr
+        self.set_tr(changed)
+        self.save()
+        return {"count": len(changed), "found": len(pairs), "same": skipped_same,
+                "changed": {str(k): v for k, v in changed.items()}}
+
+    def import_texts_folder(self, d: str) -> dict:
+        """นำเข้าคำแปลจากโฟลเดอร์ texts_ ของโปรแกรมเดิม (DROP_HERE.bat)"""
+        with open(os.path.join(d, "_manifest.json"), encoding="utf-8") as f:
+            man = json.load(f)
+        changed = {}
+        for txt_name, info in man.get("files", {}).items():
+            fp = os.path.join(d, txt_name)
+            if not os.path.isfile(fp):
+                continue
+            texts = parse_blocks(fp)
+            rel = info["rel"]
+            for n, ent in info["entries"].items():
+                t = texts.get(int(n))
+                if t is None or sha1(t) == ent["h"]:
+                    continue
+                e = self.by_key.get(loc_key(rel, ent["loc"]))
+                if e and t != e["text"]:
+                    changed[e["id"]] = t
+        self.set_tr(changed)
+        self.save()
+        return {"count": len(changed), "changed": {str(k): v for k, v in changed.items()}}
+
+    # ------------------------------------------------------------ ใส่กลับเข้าเกม
+    def apply_to_game(self, log) -> dict:
+        by_file: dict[str, list] = {}
+        for e in self.entries:
+            tr = self.tr.get(e["key"])
+            by_file.setdefault(e["file"], [])
+            if tr and tr != e["text"]:
+                loc = json.loads(e["key"].split("|", 1)[1])
+                by_file[e["file"]].append((loc, tr))
+        files_changed = total = 0
+        fcfg = self.fit_cfg()
+        fstats: dict = {}
+        for rel, edits in by_file.items():
+            fp = os.path.join(self.www, rel)
+            backup = fp + rpgmaker.BACKUP_EXT
+            if not edits:
+                if os.path.isfile(backup):
+                    shutil.copy2(backup, fp)
+                    log(f"{rel}: ไม่มีคำแปล ใช้ไฟล์ต้นฉบับ")
+                continue
+            if not os.path.isfile(backup):
+                shutil.copy2(fp, backup)
+            text, bom = rpgmaker.read_text_file(backup)
+            if rel.endswith(".json"):
+                data = json.loads(text)
+                applied = rpgmaker.apply_json(data, edits, fcfg, fstats)
+                out = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+            else:
+                applied = 0
+                out = text
+                for loc, new in sorted(edits, key=lambda x: -x[0]["s"]):
+                    q = loc["q"]
+                    out = out[:loc["s"]] + q + rpgmaker.js_escape(new, q) + q + out[loc["e"]:]
+                    applied += 1
+            tmp = fp + ".tmp"
+            with open(tmp, "w", encoding="utf-8-sig" if bom else "utf-8", newline="") as f:
+                f.write(out)
+            os.replace(tmp, fp)
+            files_changed += 1
+            total += applied
+            log(f"{rel}: ใส่คำแปล {applied} รายการ")
+        if fcfg.get("enabled") and (fstats.get("wrapped") or fstats.get("split")):
+            log(f"จัดข้อความให้พอดีกล่อง: ตัดบรรทัดใหม่ {fstats.get('wrapped', 0)} ข้อความ, "
+                f"เพิ่มกล่องข้อความ {fstats.get('split', 0)} กล่อง (คำแปลในโปรแกรมไม่เปลี่ยน)")
+        log(f"เสร็จแล้ว ใส่คำแปล {total} ข้อความ ใน {files_changed} ไฟล์ (ไฟล์ต้นฉบับสำรองไว้เป็น .bak)")
+        if any(THAI_RE.search(v or "") for v in self.tr.values()):
+            try:
+                self.install_thai_fix(log)
+            except Exception as ex:  # noqa: BLE001
+                log(f"⚠ ใส่ฟอนต์ไทยไม่สำเร็จ: {ex}")
+        return {"files": files_changed, "count": total}
+
+    # ------------------------------------------------------------ ฟอนต์ไทยในเกม
+    def install_thai_fix(self, log) -> None:
+        """ใส่ฟอนต์ไทย + ปลั๊กอินแก้สระ/วรรณยุกต์ลอยหรือเลยขอบ (MV วาดทีละตัวอักษร)"""
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gamefix")
+        pjs = os.path.join(self.www, "js", "plugins.js")
+        if not os.path.isfile(pjs):
+            log("ไม่พบ js/plugins.js ข้ามการใส่ฟอนต์ไทย")
+            return
+        os.makedirs(os.path.join(self.www, "fonts"), exist_ok=True)
+        os.makedirs(os.path.join(self.www, "js", "plugins"), exist_ok=True)
+        shutil.copy2(os.path.join(src, "RPGMTR_Thai.ttf"), os.path.join(self.www, "fonts", "RPGMTR_Thai.ttf"))
+        shutil.copy2(os.path.join(src, "OFL.txt"), os.path.join(self.www, "fonts", "RPGMTR_Thai_OFL.txt"))
+        shutil.copy2(os.path.join(src, "RPGMTR_ThaiFix.js"), os.path.join(self.www, "js", "plugins", "RPGMTR_ThaiFix.js"))
+        backup = pjs + rpgmaker.BACKUP_EXT
+        if not os.path.isfile(backup):
+            shutil.copy2(pjs, backup)
+        text, bom = rpgmaker.read_text_file(pjs)
+        text = re.sub(r',?\s*\{"name":"RPGMTR_ThaiFix"[^\n]*?\}(?=\s*[,\]])', "", text)
+        end = text.rfind("]")
+        if end < 0:
+            raise ValueError("รูปแบบ plugins.js ไม่ถูกต้อง")
+        head = text[:end].rstrip()
+        entry = ('{"name":"RPGMTR_ThaiFix","status":true,'
+                 '"description":"ฟอนต์ไทย + แก้สระ/วรรณยุกต์ (RPGM Translator TH)","parameters":{}}')
+        sep = "" if head.endswith("[") else ","
+        text = head + sep + "\n" + entry + "\n" + text[end:]
+        tmp = pjs + ".tmp"
+        with open(tmp, "w", encoding="utf-8-sig" if bom else "utf-8", newline="") as f:
+            f.write(text)
+        os.replace(tmp, pjs)
+        log("ใส่ฟอนต์ไทย (Noto Sans Thai) + ปลั๊กอิน RPGMTR_ThaiFix แล้ว: สระ/วรรณยุกต์ไม่ลอย ไม่เลยขอบกล่องข้อความ")
+
+    def restore_original(self, log) -> int:
+        n = 0
+        for root, _dirs, files in os.walk(self.www):
+            for f in files:
+                if f.endswith(rpgmaker.BACKUP_EXT):
+                    fp = os.path.join(root, f)
+                    shutil.copy2(fp, fp[:-len(rpgmaker.BACKUP_EXT)])
+                    n += 1
+        for rel in (("fonts", "RPGMTR_Thai.ttf"), ("fonts", "RPGMTR_Thai_OFL.txt"), ("js", "plugins", "RPGMTR_ThaiFix.js")):
+            fp = os.path.join(self.www, *rel)
+            if os.path.isfile(fp):
+                os.remove(fp)
+        log(f"คืนค่าไฟล์ต้นฉบับ {n} ไฟล์")
+        return n
+
+
+def parse_blocks(fp: str) -> dict[int, str]:
+    with open(fp, "r", encoding="utf-8-sig", newline="") as f:
+        lines = f.read().replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    out: dict[int, str] = {}
+    cur = None
+    buf: list[str] = []
+    for line in lines:
+        m = re.match(r"^<<<(\d+)>>>", line)
+        if m:
+            if cur is not None:
+                out[cur] = "\n".join(buf)
+            cur = int(m.group(1))
+            buf = []
+        elif cur is not None:
+            buf.append(line)
+    if cur is not None:
+        out[cur] = "\n".join(buf)
+    return out

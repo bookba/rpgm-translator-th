@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RPGM Translator TH</title>
+<link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+<div id="app">
+  <div id="updBar" class="updbar hidden"></div>
+  <!-- ===== หน้าแรก ===== -->
+  <section id="welcome" class="screen">
+    <div class="welcome-box">
+      <div class="brand big">RPGM <b>Translator</b> <span class="th">TH</span></div>
+      <p class="muted">โปรแกรมดึงข้อความเกม RPG Maker MV / MZ มาแปล แก้คำแปล แล้วใส่กลับเข้าเกม</p>
+      <div id="dropzone" class="dropzone">
+        <div class="dz-icon">📂</div>
+        <div class="dz-title">ลากโฟลเดอร์เกมมาวางที่นี่</div>
+        <div class="muted">(โฟลเดอร์ที่มี www\data หรือ data\System.json)</div>
+        <div class="dz-actions">
+          <button class="btn primary" id="btnPick">เลือกโฟลเดอร์เกม...</button>
+        </div>
+        <div class="path-row">
+          <input id="pathInput" placeholder="หรือวางที่อยู่โฟลเดอร์ เช่น E:\Games\MyGame" spellcheck="false">
+          <button class="btn" id="btnOpenPath">เปิด</button>
+        </div>
+      </div>
+      <div id="recentBox" class="recent hidden">
+        <h3>เกมที่เปิดล่าสุด</h3>
+        <div id="recentList"></div>
+      </div>
+      <div class="muted small" id="verLine"></div> <button class="btn" id="btnUpd" style="margin-top:6px">🔄 ตรวจหาอัปเดต</button>
+    </div>
+  </section>
+
+  <!-- ===== หน้าแก้คำแปล ===== -->
+  <section id="editor" class="screen hidden">
+    <header class="topbar">
+      <div class="brand">RPGM <b>Translator</b> <span class="th">TH</span></div>
+      <div class="game">
+        <div class="game-title" id="gameTitle"></div>
+        <div class="game-sub"><span class="badge" id="engineBadge"></span> <span id="gamePath" class="muted small"></span></div>
+      </div>
+      <div class="overall">
+        <div class="bar"><div id="overallBar"></div></div>
+        <div class="small" id="overallText"></div>
+      </div>
+      <div class="actions">
+        <button class="btn small hidden" id="jobBadge" title="ดูความคืบหน้า"></button>
+        <span id="saveState" class="save-state"></span>
+        <button class="btn" id="btnExport" title="ส่งออกข้อความไปให้ AI แปล">⬇ Export</button>
+        <button class="btn" id="btnImport" title="นำคำแปลจาก AI / ไฟล์ เข้ามา">⬆ Import</button>
+        <button class="btn" id="btnGloss" title="จดจำชื่อตัวละคร ให้เขียนชื่อตรงกันทุกที่">📖 ชื่อตัวละคร</button>
+        <button class="btn" id="btnGoogle" title="แปลอัตโนมัติด้วย Google หรือ Claude">🤖 แปลอัตโนมัติ</button>
+        <button class="btn primary" id="btnApply" title="เขียนคำแปลลงไฟล์เกม">💾 ใส่คำแปลลงเกม</button>
+        <button class="btn" id="btnPlay" title="เปิดเกม">▶ เล่น</button>
+        <div class="menu-wrap">
+          <button class="btn icon" id="btnMore">⋯</button>
+          <div class="menu hidden" id="moreMenu">
+            <button data-act="openfolder">📁 เปิดโฟลเดอร์เกม</button>
+            <button data-act="importtexts">📥 นำเข้าโฟลเดอร์ texts_ (โปรแกรมเดิม)</button>
+            <button data-act="repack">📦 สร้างเกมฉบับแปล (_TH) ใหม่</button>
+            <button data-act="restore">↩ คืนค่าไฟล์เกมเป็นต้นฉบับ</button>
+            <button data-act="issues">⚠ รายงานปัญหาการแปลล่าสุด</button>
+            <button data-act="glossary">📖 สมุดชื่อตัวละคร</button>
+            <button data-act="settings">⚙ ตั้งค่า</button>
+            <button data-act="help">❓ วิธีใช้</button>
+            <button data-act="update">🔄 ตรวจหาอัปเดต</button>
+            <button data-act="close">✖ ปิดเกมนี้ / เปิดเกมอื่น</button>
+          </div>
+        </div>
+      </div>
+    </header>
+    <div class="body">
+      <aside class="sidebar">
+        <div class="tabs">
+          <button class="tab active" data-tab="dialog">💬 บทสนทนา / ฉาก</button>
+          <button class="tab" data-tab="other">📚 ข้อความอื่นๆ</button>
+        </div>
+        <div class="side-filter"><input id="sideFilter" placeholder="กรองชื่อฉาก / หมวด..." spellcheck="false"></div>
+        <div id="checkBar" class="check-bar">
+          <div class="cb-actions"><button class="btn small" id="btnCheckAll" title="ติ๊กทุกฉาก/หมวดในแท็บนี้ (ตามตัวกรองชื่อ)">☑ เลือกทั้งหมด</button><button class="btn small" id="btnCheckTodo" title="ติ๊กเฉพาะฉากที่ยังแปลไม่ครบ">☑ เลือกที่ยังไม่แปล</button><button class="btn small need-check" id="btnCheckClear">☐ ล้าง</button></div>
+          <div id="checkInfo" class="small muted" style="margin:6px 0"></div>
+          <div class="cb-actions"><button class="btn small primary need-check" id="btnCheckTr">🤖 แปลที่ติ๊ก</button><button class="btn small need-check" id="btnCheckEx">⬇ Export ที่ติ๊ก</button></div>
+        </div>
+        <div id="tree" class="tree"></div>
+      </aside>
+      <main class="main">
+        <div class="toolbar">
+          <div class="where"><span id="whereTitle"></span> <span class="muted small" id="whereCount"></span>
+            <button class="btn small" id="btnTrView" title="แปลอัตโนมัติเฉพาะฉาก/หมวดที่เปิดอยู่">🤖 แปลฉากนี้</button>
+            <button class="btn small" id="btnGRest" title="ให้ Google แปลเฉพาะข้อความที่ยังว่างอยู่ ไม่ทับที่แปลไว้แล้ว">🌐 แปลที่เหลือ</button></div>
+          <div class="filters">
+            <div class="seg" id="segFilter">
+              <button data-f="all" class="active">ทั้งหมด</button>
+              <button data-f="todo">ยังไม่แปล</button>
+              <button data-f="done">แปลแล้ว</button>
+              <button data-f="warn">มีคำเตือน</button>
+            </div>
+            <div class="search">
+              <input id="searchInput" placeholder="🔍 ค้นหาทั้งเกม (ต้นฉบับ/คำแปล)" spellcheck="false">
+              <button class="btn small" id="btnReplace" title="ค้นหาและแทนที่ในคำแปล">แทนที่</button>
+            </div>
+          </div>
+        </div>
+        <div id="replaceBar" class="replace-bar hidden">
+          <input id="repFind" placeholder="คำที่ต้องการหา (ในคำแปล)" spellcheck="false">
+          <span>→</span>
+          <input id="repWith" placeholder="แทนที่ด้วย" spellcheck="false">
+          <label><input type="checkbox" id="repScopeAll" checked> ทั้งเกม</label>
+          <button class="btn small primary" id="btnDoReplace">แทนที่ทั้งหมด</button>
+          <span class="muted small" id="repInfo"></span>
+        </div>
+        <div id="list" class="list"></div>
+      </main>
+    </div>
+  </section>
+
+  <div id="dropOverlay" class="drop-overlay hidden"><div>วางโฟลเดอร์เกม / ไฟล์คำแปล ที่นี่</div></div>
+
+  <!-- ===== หน้าต่างย่อย ===== -->
+  <div id="modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-head"><h2 id="modalTitle"></h2><button class="btn icon" id="modalClose">✕</button></div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot" id="modalFoot"></div>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+</div>
+<script src="/ui/app.js"></script>
+</body>
+</html>
