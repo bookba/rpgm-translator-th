@@ -81,10 +81,10 @@ async function checkUpdate(force) {
   try { r = await api("/api/update_check", { force }); } catch (e) { r = { ok: false, msg: e.message }; }
   S.upd = r;
   const bar = $("#updBar");
-  if (r.ok && r.available) {
+  if (r.ok && (r.available || r.need_full)) {
     bar.innerHTML = `🎉 มีเวอร์ชันใหม่ <b>v${esc(r.latest)}</b> (ตอนนี้ v${esc(r.current)}) <button class="btn primary" id="updGo">อัปเดตเลย</button> <button class="btn" id="updInfo">ดูว่ามีอะไรใหม่</button> <button class="btn icon" id="updX" title="ซ่อน">✕</button>`;
     bar.classList.remove("hidden");
-    $("#updGo").onclick = startUpdate;
+    $("#updGo").onclick = r.need_full ? () => openUpdate(true) : startUpdate;
     $("#updInfo").onclick = () => openUpdate(true);
     $("#updX").onclick = () => bar.classList.add("hidden");
   }
@@ -94,8 +94,9 @@ async function openUpdate(fromBar) {
   const r = S.upd || {};
   const st = await api("/api/state").catch(() => ({}));
   modal("🔄 อัปเดตโปรแกรม", `
-    ${r.ok ? (r.available ? `<p>มีเวอร์ชันใหม่ <b>v${esc(r.latest)}</b> (ตอนนี้ v${esc(r.current)}) ขนาด ${(r.size / 1048576).toFixed(1)} MB</p>
+    ${r.ok ? (r.available ? `<p>มีเวอร์ชันใหม่ <b>v${esc(r.latest)}</b> (ตอนนี้ v${esc(r.current)}) </p>
       <div class="log" style="max-height:300px;white-space:pre-wrap">${esc(r.notes || "-")}</div>`
+      : r.need_full ? `<p>มีเวอร์ชันใหม่ <b>v${esc(r.latest)}</b> ที่ต้องโหลดโปรแกรมใหม่ทั้งชุด (ส่วนประกอบ Python เปลี่ยน) โหลด RPGMTranslator.zip จาก <code>${esc(r.page)}</code> แล้วแตกไฟล์ทับของเดิม</p>`
       : `<p>✅ ใช้เวอร์ชันล่าสุดอยู่แล้ว (v${esc(r.current)})</p>`) : `<p>${esc(r.msg || "ตรวจหาอัปเดตไม่ได้")}</p>`}
     <p class="muted small">อัปเดตแล้วการตั้งค่า, API key และคำแปลของทุกเกมยังอยู่ครบ (ไม่อยู่ในไฟล์อัปเดต)</p>
     <label><input type="checkbox" id="updAuto" ${st.auto_update !== false ? "checked" : ""}> ตรวจหาอัปเดตทุกครั้งที่เปิดโปรแกรม</label>`,

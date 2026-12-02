@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""อัปเดตโปรแกรมอัตโนมัติจาก GitHub Releases
+"""อัปเดตโปรแกรมอัตโนมัติจากโค้ดบน GitHub (ไม่ต้องสร้าง release)
 
-1) check(): ถาม GitHub ว่ามี release ใหม่กว่าเวอร์ชันนี้ไหม
-2) download(): โหลด RPGMTranslator.zip ของ release นั้น แตกไว้ใน _update/files
+1) check(): อ่าน VERSION ใน app/server.py ของ branch main ว่าใหม่กว่าเวอร์ชันนี้ไหม
+2) download(): โหลดโค้ด main เป็น zip (~0.5 MB) แตกเฉพาะ app/ .bat README_TH.txt ไว้ใน _update/files
+   (python/ กับ lib/ ไม่อยู่ใน git ถ้าต้องเปลี่ยน เพิ่ม RUNTIME แล้วโปรแกรมจะบอกให้โหลด zip เต็มแทน)
 3) apply(): เขียน _update/apply.bat ที่รอโปรแกรมปิด -> คัดลอกไฟล์ใหม่ทับ -> เปิดโปรแกรมใหม่
-ไฟล์ของผู้ใช้ (settings.json, คำแปลในโฟลเดอร์เกม, webview_data) ไม่อยู่ใน zip จึงไม่ถูกทับ
+ไฟล์ของผู้ใช้ (settings.json, คำแปลในโฟลเดอร์เกม, webview_data) ไม่อยู่ในโค้ด จึงไม่ถูกทับ
 """
 from __future__ import annotations
 
@@ -19,12 +20,18 @@ import urllib.request
 import zipfile
 
 REPO = "bookba/rpgm-translator-th"
-ASSET = "RPGMTranslator.zip"
-TOP = "RPGMTranslator/"  # โฟลเดอร์บนสุดใน zip
+BRANCH = "main"
+# เพิ่มเลขนี้เมื่อ python/ หรือ lib/ เปลี่ยน (อัปเดตจากโค้ดอย่างเดียวไม่พอ ต้องโหลด zip เต็ม)
+RUNTIME = 1
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UPD = os.path.join(TOOL_DIR, "_update")
-UA = {"User-Agent": "RPGMTranslatorTH-updater", "Accept": "application/vnd.github+json"}
+UA = {"User-Agent": "RPGMTranslatorTH-updater"}
+RAW = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/"
+ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/{BRANCH}"
+FULL_PAGE = f"https://github.com/{REPO}/releases/latest"
+# ไฟล์/โฟลเดอร์ในโค้ดที่ติดตั้งลงเครื่อง (ไม่เอา tools/, README.md, .gitignore)
+INSTALL = ("app/", "RPGM_Translator.bat", "RPGM_Translator_browser.bat", "RPGM_Translator_debug.bat", "README_TH.txt")
 
 
 def vtuple(v: str) -> tuple:
@@ -36,26 +43,39 @@ def _get(url: str, timeout=15):
     return urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context())
 
 
+def _text(url: str, timeout=10) -> str:
+    with _get(url, timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
 def check(current: str) -> dict:
+    """ดูเลขเวอร์ชันในโค้ดล่าสุดบน GitHub (app/server.py) ไม่ต้องสร้าง release"""
     try:
-        with _get(f"https://api.github.com/repos/{REPO}/releases/latest", 10) as r:
-            rel = json.loads(r.read().decode("utf-8"))
+        srv = _text(RAW + "app/server.py")
+        upd = _text(RAW + "app/updater.py")
     except Exception as e:  # noqa: BLE001
-        msg = str(e)
-        if "404" in msg:
-            msg = "ยังไม่มีเวอร์ชันที่เผยแพร่บน GitHub"
-        return {"ok": False, "msg": f"ตรวจหาอัปเดตไม่ได้: {msg}", "current": current}
-    tag = rel.get("tag_name") or ""
-    asset = next((a for a in rel.get("assets") or [] if a.get("name") == ASSET), None)
-    newer = vtuple(tag) > vtuple(current)
-    return {"ok": True, "current": current, "latest": tag.lstrip("vV"), "available": bool(newer and asset),
-            "notes": (rel.get("body") or "")[:4000], "url": (asset or {}).get("browser_download_url"),
-            "size": (asset or {}).get("size", 0), "page": rel.get("html_url")}
+        return {"ok": False, "msg": f"ตรวจหาอัปเดตไม่ได้: {e}", "current": current}
+    m = re.search(r'^VERSION = "([^"]+)"', srv, re.M)
+    latest = m.group(1) if m else "0"
+    m = re.search(r"^RUNTIME = (\d+)", upd, re.M)
+    runtime = int(m.group(1)) if m else RUNTIME
+    notes = ""
+    try:
+        with _get(f"https://api.github.com/repos/{REPO}/commits?sha={BRANCH}&per_page=15", 10) as r:
+            commits = json.loads(r.read().decode("utf-8"))
+        notes = "\n\n".join(c["commit"]["message"].split("\n\nCo-Authored-By")[0].strip() for c in commits
+                             if vtuple(c["commit"]["message"].split(":")[0]) > vtuple(current))[:4000]
+    except Exception:  # noqa: BLE001
+        pass
+    newer = vtuple(latest) > vtuple(current)
+    full = newer and runtime > RUNTIME
+    return {"ok": True, "current": current, "latest": latest, "available": newer and not full,
+            "need_full": full, "notes": notes, "url": ZIP_URL, "size": 0, "page": FULL_PAGE}
 
 
 def download(url: str, progress=None) -> str:
-    """โหลดและแตกไฟล์ไว้ใน _update/files คืนเวอร์ชันที่อ่านจากไฟล์ใหม่"""
-    if not url or not url.startswith("https://github.com/"):
+    """โหลดโค้ดล่าสุด แตกเฉพาะไฟล์โปรแกรมไว้ใน _update/files คืนเวอร์ชันที่อ่านจากไฟล์ใหม่"""
+    if url != ZIP_URL:
         raise ValueError("ที่อยู่ไฟล์อัปเดตไม่ถูกต้อง")
     shutil.rmtree(UPD, ignore_errors=True)
     os.makedirs(UPD, exist_ok=True)
@@ -75,17 +95,22 @@ def download(url: str, progress=None) -> str:
     root = os.path.realpath(files)
     with zipfile.ZipFile(zpath) as z:
         names = z.namelist()
-        if not any(n.startswith(TOP + "app/server.py") for n in names):
+        top = names[0].split("/")[0] + "/" if names else ""
+        if top + "app/server.py" not in names:
             raise ValueError("ไฟล์อัปเดตไม่ใช่ RPGM Translator")
         for n in names:
-            if not n.startswith(TOP) or n.endswith("/"):
+            rel = n[len(top):]
+            if not n.startswith(top) or n.endswith("/") or not rel.startswith(INSTALL):
                 continue
-            dest = os.path.realpath(os.path.join(files, n[len(TOP):]))
+            dest = os.path.realpath(os.path.join(files, rel))
             if not dest.startswith(root + os.sep):
                 continue  # กันไฟล์ที่พยายามเขียนออกนอกโฟลเดอร์
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with z.open(n) as src, open(dest, "wb") as out:
-                shutil.copyfileobj(src, out)
+            data = z.read(n)
+            if rel.endswith((".bat", ".txt")) and b"\r\n" not in data:
+                data = data.replace(b"\n", b"\r\n")  # Windows ต้องการ CRLF
+            with open(dest, "wb") as out:
+                out.write(data)
     os.remove(zpath)
     ver = "?"
     try:

@@ -27,11 +27,18 @@
 | `app/gamefix/` | ฟอนต์ไทยและปลั๊กอินที่ใส่ลงเกม |
 | `app/ui/` | หน้าโปรแกรม (HTML/JS/CSS) |
 
-## ออก release ใหม่
+## ออกเวอร์ชันใหม่ (อัปเดตอัตโนมัติ)
 
-1. แก้ `VERSION` ใน `app/server.py`
-2. `python tools/build_release.py --python <python-win-x64> --lib <lib>` ได้ `dist/RPGMTranslator.zip`
-3. สร้าง release tag `vX.Y.Z` แนบ `RPGMTranslator.zip` (ชื่อนี้เท่านั้น) โปรแกรมที่ติดตั้งไว้จะเห็นอัปเดตเอง
+โปรแกรมที่ติดตั้งไว้จะอ่าน `VERSION` ใน `app/server.py` ของ branch `main` ทุกครั้งที่เปิด
+ถ้าใหม่กว่า จะโหลดโค้ด main (zip ~0.5 MB) มาติดตั้งเฉพาะ `app/`, ไฟล์ .bat และ `README_TH.txt` แล้วเปิดใหม่เอง ไม่ต้องสร้าง release
+
+1. แก้โค้ด แล้วเพิ่ม `VERSION` ใน `app/server.py`
+2. commit โดยขึ้นต้นข้อความด้วยเลขเวอร์ชัน เช่น `v1.4.3: ...` (แสดงเป็น "มีอะไรใหม่" ในโปรแกรม)
+3. push ขึ้น `main`
+
+ถ้าเปลี่ยน `python/` หรือ `lib/` (ไม่อยู่ใน git) ให้เพิ่ม `RUNTIME` ใน `app/updater.py`
+แล้วทำ release แนบ `RPGMTranslator.zip` ชุดเต็ม (`python tools/build_release.py --python ... --lib ...`)
+โปรแกรมเก่าจะบอกผู้ใช้ให้โหลดชุดเต็มจากหน้า Releases แทน
 
 ## สัญญาอนุญาตของส่วนที่นำมาใช้
 
