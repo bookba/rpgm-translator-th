@@ -170,6 +170,11 @@ class Project:
                     ent["label"] = f"แผนที่ {int(m.group(1)):03d} {map_names.get(int(m.group(1)), '')}"
                 elif fname == "CommonEvents.json":
                     g = group("ce", "ce", "เหตุการณ์ส่วนกลาง (Common Events)", (1, 0))
+                elif fname == "Scenario.json":
+                    g = group("scenario", "ce", "บทสนทนาหลัก (Scenario.json)", (0, -1))
+                    if t == "plugname":
+                        ent["sub"] = "ชื่อผู้พูด (แปลครั้งเดียว ใช้ทุกฉาก)"
+                        ent["sort"] = (0, 0, 0)
                 elif fname == "Troops.json":
                     g = group("troops", "troop", "ฉากต่อสู้ (Troops)", (2, 0))
                 elif fname in DB_CATS:
@@ -213,6 +218,18 @@ class Project:
         if j >= 0 and lst[j].get("code") == 101:
             p = lst[j].get("parameters") or []
             name = p[4] if len(p) > 4 and isinstance(p[4], str) else ""
+            # Saba_Tachie: ชื่อผู้พูดอยู่ในคำสั่งปลั๊กอินก่อนกล่องข้อความ
+            for k in range(j - 1, max(-1, j - 10), -1):
+                c = lst[k]
+                if c.get("code") in (101, 401):
+                    break
+                p0 = (c.get("parameters") or [""])[0]
+                if c.get("code") == 356 and isinstance(p0, str):
+                    if p0.startswith("Tachie showName "):
+                        name = name or p0[len("Tachie showName "):]
+                        break
+                    if p0.startswith("Tachie hideName"):
+                        break
             face = p[0] if p and isinstance(p[0], str) else ""
             if name:
                 return name
@@ -560,7 +577,7 @@ class Project:
             text, bom = rpgmaker.read_text_file(backup)
             if rel.endswith(".json"):
                 data = json.loads(text)
-                applied = rpgmaker.apply_json(data, edits, fcfg, fstats)
+                applied = rpgmaker.apply_json(data, edits, fcfg, fstats, os.path.basename(rel))
                 out = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             else:
                 applied = 0

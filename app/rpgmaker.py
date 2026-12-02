@@ -171,12 +171,30 @@ def iter_event_lists(fname: str, data):
         for ci, ce in enumerate(data):
             if ce:
                 yield [ci, "list"], ce.get("list") or [], f"CE{ci:03d} {ce.get('name', '')}"
+    elif is_scenario(fname, data):
+        # Saba_SimpleScenario: data/Scenario.json = {ชื่อฉาก: [คำสั่ง event]} บทพูดหลักของเกมอยู่ที่นี่
+        for sid, lst in data.items():
+            if isinstance(lst, list):
+                yield [sid], lst, f"{sid}"
     elif fname == "Troops.json":
         for ti, tr in enumerate(data):
             if not tr:
                 continue
             for pi, page in enumerate(tr.get("pages") or []):
                 yield [ti, "pages", pi, "list"], page.get("list") or [], f"Troop{ti:03d} p{pi + 1}"
+
+
+def is_scenario(fname: str, data) -> bool:
+    if fname != "Scenario.json" or not isinstance(data, dict):
+        return False
+    for v in list(data.values())[:20]:
+        if isinstance(v, list) and v and isinstance(v[0], dict) and "code" in v[0]:
+            return True
+    return False
+
+
+# คำสั่งปลั๊กอิน (356) ที่มีชื่อผู้พูดเป็นข้อความ: แปลชื่อครั้งเดียว ใส่ให้ทุกที่ที่ใช้ชื่อนั้น
+PLUGIN_NAME_CMDS = ("Tachie showName ",)
 
 
 def get_at(tree, path):
@@ -229,6 +247,7 @@ def extract_json(fname: str, data) -> list[dict]:
         add({"t": "field", "path": ["displayName"]}, data["displayName"], "ชื่อแผนที่")
 
     # คำสั่ง event
+    seen_names: set = set()
     for lpath, lst, elabel in iter_event_lists(fname, data):
         k = 0
         face = ""
@@ -240,14 +259,23 @@ def extract_json(fname: str, data) -> list[dict]:
                 face = params[0] if params and isinstance(params[0], str) else ""
                 if len(params) > 4 and ok_text(params[4]):  # MZ ชื่อผู้พูด
                     add({"t": "param", "list": lpath, "i": k, "p": 4}, params[4], f"{elabel} ชื่อผู้พูด")
+            if code == 356 and params and isinstance(params[0], str):
+                for pre in PLUGIN_NAME_CMDS:
+                    if params[0].startswith(pre):
+                        nm = params[0][len(pre):]
+                        if ok_text(nm) and ok_text(re.sub(r"\\[A-Za-z]+\[\d*\]", "", nm)) and (pre, nm) not in seen_names:
+                            seen_names.add((pre, nm))
+                            add({"t": "plugname", "pre": pre, "name": nm}, nm, f"ชื่อผู้พูด ({pre.strip()})")
             if code in (401, 405):
                 j = k
                 lines = []
                 while j < len(lst) and lst[j].get("code") == code and lst[j].get("indent") == cmd.get("indent"):
-                    lines.append((lst[j].get("parameters") or [""])[0])
+                    ln = (lst[j].get("parameters") or [""])[0]
+                    lines.append(ln.rstrip("\r") if isinstance(ln, str) else ln)
                     j += 1
                 text = "\n".join(lines)
-                if ok_text(text):
+                real = "\n".join(x for x in lines if not (isinstance(x, str) and x.lstrip().startswith("//")))
+                if ok_text(text) and ok_text(real):  # กล่องที่มีแต่คอมเมนต์ // ของผู้สร้าง ไม่ต้องแปล
                     who = f" [{face}]" if code == 401 and face else ""
                     add({"t": "msg", "list": lpath, "i": k, "c": j - k, "code": code}, text,
                         f"{elabel}{who}" + (" (ข้อความเลื่อน)" if code == 405 else ""))
@@ -270,7 +298,8 @@ def extract_json(fname: str, data) -> list[dict]:
     return entries
 
 
-def apply_json(data, edits: list[tuple[dict, str]], fit_cfg: dict | None = None, stats: dict | None = None) -> int:
+def apply_json(data, edits: list[tuple[dict, str]], fit_cfg: dict | None = None, stats: dict | None = None,
+               fname: str | None = None) -> int:
     """ใส่ข้อความกลับ: แก้ที่ไม่เลื่อน index ก่อน แล้วค่อยแก้ข้อความ (msg) จากท้ายไปหน้า
     fit_cfg: ตั้งค่าจัดข้อความให้พอดีกล่อง (fit.resolve) ถ้าให้มา จะตัดบรรทัด / แบ่งกล่องข้อความใหม่ให้"""
     if fit_cfg and fit_cfg.get("enabled"):
@@ -315,6 +344,13 @@ def apply_json(data, edits: list[tuple[dict, str]], fit_cfg: dict | None = None,
                 if c2.get("indent") == ind and c2.get("code") == 402 and c2["parameters"][0] == loc["ci"] \
                         and c2["parameters"][1] == old:
                     c2["parameters"][1] = new
+            applied += 1
+        elif t == "plugname":
+            want = loc["pre"] + loc["name"]
+            for _lp, lst, _lb in iter_event_lists(fname or "", data):
+                for c2 in lst:
+                    if c2.get("code") == 356 and (c2.get("parameters") or [None])[0] == want:
+                        c2["parameters"][0] = loc["pre"] + new
             applied += 1
         elif t == "script":
             script_edits.setdefault((tuple(loc["list"]), loc["i"]), []).append((loc, new))
@@ -491,7 +527,7 @@ def import_rpg(text_dir: str, manifest: dict, only_files, log, parse_txt, sha1) 
         text, bom = read_text_file(backup)
         if rel.endswith(".json"):
             data = json.loads(text)
-            applied = apply_json(data, edits)
+            applied = apply_json(data, edits, fname=os.path.basename(rel))
             out = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         else:
             applied = 0
