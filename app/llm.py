@@ -84,6 +84,10 @@ def _req(c: dict, path: str, body: dict | None = None, timeout: float = 300):
             raise Fatal(f"key ของ {c['name']} ใช้ไม่ได้ (HTTP {e.code}) ตรวจ key อีกครั้ง | {text[:200]}") from None
         if e.code == 404:
             raise Fatal(f"ไม่พบโมเดล '{c['model']}' หรือที่อยู่ {c['url']} ผิด (HTTP 404) | {text[:200]}") from None
+        if e.code == 400 and "interactions api" in low:
+            raise Fatal(f"'{c['model']}' ไม่ใช่โมเดลสำหรับแปลข้อความ แต่เป็น agent (AI ผู้ช่วยเขียนโปรแกรม/ค้นคว้า) "
+                        "ที่ใช้ได้เฉพาะ Interactions API ทำงานช้าและไม่เหมาะกับการแปล "
+                        "เลือกโมเดลอื่นแทน เช่น gemini-2.5-flash หรือ gemini-flash-latest") from None
         if e.code == 400:
             raise BatchError(f"HTTP 400: {text[:300]}") from None
         raise BatchError(f"เซิร์ฟเวอร์ {c['name']} ขัดข้อง (HTTP {e.code}) | {text[:200]}") from None
@@ -99,7 +103,10 @@ def list_models(cfg: dict) -> list[str]:
     c = resolve(cfg)
     r = _req(c, "/models", None, timeout=20)
     ids = [m.get("id", "") for m in r.get("data", []) if isinstance(m, dict)]
-    return sorted(i.split("/", 1)[1] if i.startswith("models/") else i for i in ids if i)
+    ids = [i.split("/", 1)[1] if i.startswith("models/") else i for i in ids if i]
+    # ตัดตัวที่ไม่ใช่โมเดลแชต/แปล (agent, ภาพ, เสียง, embedding)
+    skip = re.compile(r"antigravity|deep-research|embedding|imagen|veo|tts|native-audio|-image|aqa|learnlm", re.I)
+    return sorted(i for i in ids if not skip.search(i)) or sorted(ids)
 
 
 # ------------------------------------------------------------ ป้องกันโค้ดควบคุม
