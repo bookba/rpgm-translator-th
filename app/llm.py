@@ -163,6 +163,43 @@ def _parse(content: str, n: int) -> list[str]:
     return out
 
 
+# โมเดลที่ไม่รับคำสั่งแบบ system / json mode (จำไว้ต่อโมเดล ไม่ต้องลองผิดซ้ำทุกชุด)
+_NO_SYSTEM: set = set()
+_NO_JSON: set = set()
+SYSTEM_REJECT = ("developer instruction", "system instruction", "system message", "system role",
+                 "role 'system'", "role \"system\"", "systeminstruction")
+
+
+def _chat(c: dict, system: str, user: str) -> dict:
+    """เรียก /chat/completions ถ้าโมเดลไม่รับ system prompt ให้รวมเข้าไปในข้อความผู้ใช้แทน
+    ถ้าไม่รับ json mode ให้ตัดออก แล้วลองใหม่"""
+    key = (c["url"], c["model"])
+    for _ in range(3):
+        if key in _NO_SYSTEM:
+            msgs = [{"role": "user", "content": system + "\n\n---\n\n" + user}]
+        else:
+            msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        body = {"model": c["model"], "temperature": 0.3, "messages": msgs}
+        if key not in _NO_JSON:
+            body["response_format"] = {"type": "json_object"}
+        try:
+            return _req(c, "/chat/completions", body)
+        except BatchError as e:
+            msg = str(e)
+            if "400" not in msg:
+                raise
+            low = msg.lower()
+            if key not in _NO_SYSTEM and any(h in low for h in SYSTEM_REJECT):
+                _NO_SYSTEM.add(key)
+            elif key not in _NO_JSON:
+                _NO_JSON.add(key)  # บางเซิร์ฟเวอร์ไม่รองรับ json mode
+            elif key not in _NO_SYSTEM:
+                _NO_SYSTEM.add(key)  # 400 อื่นๆ ที่ไม่บอกสาเหตุ ลองแบบไม่มี system อีกครั้ง
+            else:
+                raise
+    raise BatchError(f"{c['name']} ไม่รับคำขอ (HTTP 400)")
+
+
 def translate_lines(cfg: dict, items: list[dict], glossary=None, context=None, note: str = "",
                     src_lang: str = "auto") -> tuple[list[str], list[list[str]]]:
     """items = [{"text", "who"?}] -> (คำแปล, โค้ดที่หายต่อบรรทัด) ยกเว้น BatchError/RateLimited/Fatal"""
@@ -188,17 +225,7 @@ def translate_lines(cfg: dict, items: list[dict], glossary=None, context=None, n
         payload["source_language"] = src_lang
     if context:
         payload["context"] = [{"src": s, "th": t} for s, t in context[-6:]]
-    body = {"model": c["model"], "temperature": 0.3,
-            "messages": [{"role": "system", "content": system},
-                         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
-            "response_format": {"type": "json_object"}}
-    try:
-        r = _req(c, "/chat/completions", body)
-    except BatchError as e:
-        if "400" not in str(e):
-            raise
-        body.pop("response_format", None)          # บางเซิร์ฟเวอร์ไม่รองรับ json mode
-        r = _req(c, "/chat/completions", body)
+    r = _chat(c, system, json.dumps(payload, ensure_ascii=False))
     try:
         choice = r["choices"][0]
         content = choice["message"].get("content") or ""
