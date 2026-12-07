@@ -19,7 +19,7 @@ PROVIDERS = {
     "lmstudio": {"name": "LM Studio (AI ในเครื่อง)", "url": "http://localhost:1234/v1", "key": False,
                  "model": "", "batch": 25, "chars": 2000},
     "gemini": {"name": "Gemini (ฟรีรายวัน ต้องมี key)", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
-               "key": True, "model": "gemini-2.5-flash", "batch": 60, "chars": 5000},
+               "key": True, "model": "gemini-3.5-flash-lite", "batch": 60, "chars": 5000},
     "groq": {"name": "Groq (ฟรี ต้องมี key)", "url": "https://api.groq.com/openai/v1", "key": True,
              "model": "llama-3.3-70b-versatile", "batch": 40, "chars": 3500},
     "custom": {"name": "อื่นๆ (OpenAI-compatible)", "url": "", "key": True, "model": "", "batch": 30, "chars": 3000},
@@ -83,11 +83,15 @@ def _req(c: dict, path: str, body: dict | None = None, timeout: float = 300):
         if e.code in (401, 403):
             raise Fatal(f"key ของ {c['name']} ใช้ไม่ได้ (HTTP {e.code}) ตรวจ key อีกครั้ง | {text[:200]}") from None
         if e.code == 404:
+            m = re.search(r"use (?:models/)?([\w.\-]+) ", text)
+            if m and "no longer available" in low:
+                raise Fatal(f"Google เลิกให้ใช้โมเดล '{c['model']}' แล้ว เปลี่ยนช่องโมเดลเป็น {m.group(1)} "
+                            "(หรือกด 📋 ดึงรายชื่อโมเดล เพื่อเลือกตัวที่ใช้ได้)") from None
             raise Fatal(f"ไม่พบโมเดล '{c['model']}' หรือที่อยู่ {c['url']} ผิด (HTTP 404) | {text[:200]}") from None
         if e.code == 400 and "interactions api" in low:
             raise Fatal(f"'{c['model']}' ไม่ใช่โมเดลสำหรับแปลข้อความ แต่เป็น agent (AI ผู้ช่วยเขียนโปรแกรม/ค้นคว้า) "
                         "ที่ใช้ได้เฉพาะ Interactions API ทำงานช้าและไม่เหมาะกับการแปล "
-                        "เลือกโมเดลอื่นแทน เช่น gemini-2.5-flash หรือ gemini-flash-latest") from None
+                        "เลือกโมเดลอื่นแทน เช่น gemini-3.5-flash-lite") from None
         if e.code == 400:
             raise BatchError(f"HTTP 400: {text[:300]}") from None
         raise BatchError(f"เซิร์ฟเวอร์ {c['name']} ขัดข้อง (HTTP {e.code}) | {text[:200]}") from None

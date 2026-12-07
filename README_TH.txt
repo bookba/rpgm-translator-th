@@ -39,7 +39,7 @@ RPGM Translator TH - โปรแกรมแปลเกม RPG Maker MV / MZ �
         ollama pull qwen2.5:7b   (การ์ดจอ 8GB) / qwen2.5:14b (12-16GB) / qwen2.5:3b (เครื่องเบา)
       LM Studio (ฟรี ในเครื่อง มีหน้าจอ): lmstudio.ai ดาวน์โหลดโมเดล เช่น qwen2.5 7b instruct
         หรือ typhoon แล้วแท็บ Developer กด Start Server
-      Gemini (ฟรีรายวัน): key จาก aistudio.google.com/apikey โมเดล gemini-2.5-flash
+      Gemini (ฟรีรายวัน): key จาก aistudio.google.com/apikey โมเดล gemini-3.5-flash-lite
       Groq (ฟรี เร็ว): key จาก console.groq.com/keys โมเดล llama-3.3-70b-versatile
       กด "📋 ดึงรายชื่อโมเดล" > เลือกโมเดล > "ทดสอบ" แล้วเริ่มแปล
       ถ้าโควตาต่อนาทีเต็ม โปรแกรมรอแล้วแปลต่อเอง ถ้าโควตาวันหมด จะหยุดและบอก (กดแปลต่อพรุ่งนี้ได้)

@@ -451,7 +451,7 @@ SETTINGS_TEMPLATE = {
     "llm": {"provider": "ollama", "url": "", "model": "qwen2.5:7b", "key": ""},
     "_llm_help": ("provider: ollama (ในเครื่อง, model เช่น qwen2.5:7b ต้อง ollama pull ก่อน) | "
                   "lmstudio (ในเครื่อง, model = ชื่อโมเดลที่โหลดใน LM Studio) | "
-                  "gemini (key จาก aistudio.google.com/apikey, model gemini-2.5-flash) | "
+                  "gemini (key จาก aistudio.google.com/apikey, model gemini-3.5-flash-lite) | "
                   "groq (key จาก console.groq.com/keys, model llama-3.3-70b-versatile) · url เว้นว่าง = ค่าเริ่มต้น"),
     "note": "",
     "_note_help": "คำสั่งเพิ่มเติมถึง AI เช่น ให้นางเอกพูดลงท้ายค่ะ",
