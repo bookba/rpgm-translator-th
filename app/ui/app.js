@@ -886,7 +886,7 @@ const LLM_HELP = {
     1. โหลด LM Studio ที่ <code>lmstudio.ai</code> → แท็บค้นหา พิมพ์ <code>qwen2.5 7b instruct</code> หรือ <code>typhoon</code> แล้วดาวน์โหลด<br>
     2. ไปแท็บ Developer (ไอคอน &lt;/&gt;) โหลดโมเดล แล้วกด Start Server (พอร์ต 1234)<br>
     3. กด "📋 ดึงรายชื่อโมเดล" แล้วเลือกโมเดล → "ทดสอบ"`,
-  gemini: `<b>ฟรีรายวัน</b> (มีโควตาต่อนาที/ต่อวัน ถ้าเต็มโปรแกรมจะรอแล้วแปลต่อเอง ถ้าโควตาวันนี้หมดจะหยุดและบอก)<br>
+  gemini: `<b>ฟรีรายวัน</b> (มีโควตาต่อนาที/ต่อวัน ถ้าเต็มโปรแกรมจะรอแล้วแปลต่อเอง ถ้าโควตาวันนี้หมดจะสลับไป API สำรองที่ตั้งไว้ด้านล่าง หรือหยุดและบอก)<br>
     1. เข้า <code>aistudio.google.com/apikey</code> ล็อกอิน Google → Create API key → คัดลอกมาวาง<br>
     2. โมเดลแนะนำ <code>gemini-3.5-flash-lite</code> (กด "📋 ดึงรายชื่อโมเดล" เพื่อดูรุ่นที่ใช้ได้) → "ทดสอบ"<br>
     เนื้อหาผู้ใหญ่บางฉากอาจถูกปฏิเสธ จะขึ้นในรายงานปัญหา แล้วใช้ Google แปลที่เหลือได้`,
@@ -916,6 +916,10 @@ async function openTranslate(defScope) {
         <div class="path-row" style="max-width:none"><input id="lmodel" list="lmodels" spellcheck="false" placeholder="ชื่อโมเดล"><datalist id="lmodels"></datalist>
         <button class="btn" id="llist">📋 ดึงรายชื่อโมเดล</button><button class="btn" id="ltest">ทดสอบ</button></div>
         <div class="muted small" id="lres"></div></div>
+      <div class="field"><label class="h">🔁 API สำรอง (สลับให้เองเมื่อตัวที่ใช้อยู่โควตาหมด / key ใช้ไม่ได้ / ล่ม)</label>
+        <div id="lfb" class="fb-list"></div>
+        <label class="small"><input type="checkbox" id="lfbg" ${st.fallback_google ? "checked" : ""}> ถ้า AI ทุกตัวใช้ไม่ได้ ให้ใช้ 🌐 Google แปลส่วนที่เหลือต่อ</label>
+        <div class="muted small">ติ๊กตัวที่จะใช้สำรอง เรียงลำดับด้วย ▲▼ · ตั้ง key/โมเดลของแต่ละตัวได้โดยเลือกใน "ใช้ AI ตัวไหน" ด้านบน (ค่าที่ใส่จะจำแยกตามตัว) · คำแปลที่ได้แล้วไม่หายตอนสลับ</div></div>
     </div>
     <div id="claudeBox" class="claude-box ${st.engine === "claude" ? "" : "hidden"}">
       <div class="field"><label class="h">Claude API key</label>
@@ -944,12 +948,48 @@ async function openTranslate(defScope) {
     $("#lhelp").innerHTML = LLM_HELP[lp()] || "";
     $("#lres").textContent = "";
   };
+  // ลำดับ API สำรอง: ตัวที่เปิดใช้ (เรียงตามที่ตั้ง) แล้วตามด้วยตัวที่เหลือ
+  let fbOn = new Set((st.llm_fallback || []).filter((k) => k in st.llm));
+  let fbOrder = [...(st.llm_fallback || []).filter((k) => k in st.llm), ...Object.keys(st.llm).filter((k) => !fbOn.has(k))];
+  const renderFb = () => {
+    const rows = fbOrder.filter((k) => k !== lp());
+    $("#lfb").innerHTML = rows.map((k, i) => {
+      const v = st.llm[k];
+      const stt = v.ready ? `✅ ${esc(v.model)}` : v.need_key && !v.key_mask ? "⚠️ ยังไม่ได้ใส่ key" : !v.model ? "⚠️ ยังไม่ได้เลือกโมเดล" : "⚠️ ยังไม่พร้อม";
+      return `<div class="fb-row"><label><input type="checkbox" data-fb="${k}" ${fbOn.has(k) ? "checked" : ""}> ${fbOn.has(k) ? `<b>${[...rows].filter((x) => fbOn.has(x)).indexOf(k) + 1}.</b> ` : ""}${esc(v.name)}</label>
+        <span class="muted small">${stt}</span><span class="fb-btns"><button class="btn tiny" data-up="${k}" ${i ? "" : "disabled"}>▲</button><button class="btn tiny" data-down="${k}" ${i < rows.length - 1 ? "" : "disabled"}>▼</button></span></div>`;
+    }).join("");
+  };
+  $("#lfb").onclick = (ev) => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    ev.preventDefault();
+    const k = b.dataset.up || b.dataset.down;
+    const rows = fbOrder.filter((x) => x !== lp());
+    const i = rows.indexOf(k), j = b.dataset.up ? i - 1 : i + 1;
+    if (j < 0 || j >= rows.length) return;
+    [rows[i], rows[j]] = [rows[j], rows[i]];
+    fbOrder = [lp(), ...rows];
+    renderFb();
+  };
+  $("#lfb").onchange = (ev) => {
+    const k = ev.target.dataset.fb;
+    if (!k) return;
+    if (ev.target.checked) {
+      fbOn.add(k);
+      if (!st.llm[k].ready) toast(`${st.llm[k].name} ยังไม่พร้อม: เลือกใน "ใช้ AI ตัวไหน" แล้วใส่ key/โมเดลก่อน (ไม่งั้นจะถูกข้าม)`, "err", 7000);
+    } else fbOn.delete(k);
+    renderFb();
+  };
   fillLlm();
-  $("#lprov").onchange = async () => { await saveCfg(); curProv = $("#lprov").value; fillLlm(); };
-  const llmBody = () => ({ llm_provider: lp(), llm_url: $("#lurl").value, llm_model: $("#lmodel").value, llm_key: $("#lkey").value });
+  renderFb();
+  $("#lprov").onchange = async () => { await saveCfg(); curProv = $("#lprov").value; fillLlm(); renderFb(); };
+  const llmBody = () => ({ llm_provider: lp(), llm_url: $("#lurl").value, llm_model: $("#lmodel").value, llm_key: $("#lkey").value,
+    llm_fallback: fbOrder.filter((k) => fbOn.has(k) && k !== lp()), fallback_google: $("#lfbg").checked });
   const saveCfg = async () => {
     const r = await api("/api/mt_settings", { engine: eng(), claude_key: $("#ckey").value, claude_model: $("#cmodel").value, claude_note: $("#cnote").value, line_max: S.settings.lineMax, max_lines: S.settings.maxLines, ...llmBody() });
     st.llm = r.llm;
+    renderFb();
     return r;
   };
   $("#llist").onclick = async () => {
@@ -1005,7 +1045,7 @@ async function openTranslate(defScope) {
 }
 const openGoogle = () => openTranslate();
 function jobModal(title) {
-  modal(title, `<div class="bar" style="height:10px;margin-bottom:10px"><div id="jobBar"></div></div><div class="log" id="jobLog"></div><div id="jobIssues"></div>`,
+  modal(title, `<div class="bar" style="height:10px;margin-bottom:10px"><div id="jobBar"></div></div><div class="muted small hidden" id="jobActive"></div><div class="log" id="jobLog"></div><div id="jobIssues"></div>`,
     `<button class="btn" id="jobCancel">⏹ หยุด</button><button class="btn primary hidden" id="jobPlay">▶ เล่นเกม</button><button class="btn" id="jobOk">ปิด (ทำงานต่อเบื้องหลัง)</button>`);
   $("#jobCancel").onclick = () => api("/api/cancel", {});
   $("#jobOk").onclick = closeModal;
@@ -1028,6 +1068,8 @@ async function pollJob() {
     if (log) { log.textContent = J.text; log.scrollTop = log.scrollHeight; }
     if (j.changes.length) { const ch = {}; for (const [id, tr] of j.changes) ch[id] = tr; applyChanged(ch); }
     if (j.issues && j.issues.length !== (J.nIssues || 0)) { J.nIssues = j.issues.length; S.lastIssues = j.issues; S.lastFatal = j.fatal; renderIssues($("#jobIssues")); }
+    const ja = $("#jobActive");
+    if (ja) { ja.classList.toggle("hidden", !j.active); ja.textContent = "กำลังใช้: " + (j.active || ""); }
     const [a, b] = j.progress;
     const pct = b ? (a * 100) / b : j.running ? 30 : 100;
     if ($("#jobBar")) $("#jobBar").style.width = pct + "%";
