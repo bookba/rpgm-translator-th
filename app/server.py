@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.4.6"
+VERSION = "1.5.0"
 IS_WIN = os.name == "nt"
 
 STATE = {
@@ -31,7 +31,7 @@ STATE = {
     "token": __import__("secrets").token_hex(16),  # กันเว็บอื่นเรียก API ของเครื่องเรา
 }
 JOB = {"running": False, "name": "", "log": [], "progress": [0, 0], "result": None, "error": None, "cancel": False,
-       "changes": [], "issues": [], "fatal": None}
+       "changes": [], "issues": [], "fatal": None, "active": ""}
 JOB_LOCK = threading.Lock()
 SETTINGS_LOCK = threading.RLock()
 MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
@@ -54,6 +54,12 @@ def llm_cfg(s: dict, provider: str | None = None) -> dict:
     d = dict((s.get("llm") or {}).get(prov) or {})
     d["provider"] = prov
     return d
+
+
+def llm_chain(s: dict) -> list[dict]:
+    """ตัวหลัก + API สำรองตามลำดับที่ตั้งไว้"""
+    prim = s.get("llm_provider") or "ollama"
+    return [llm_cfg(s, prim)] + [llm_cfg(s, pid) for pid in (s.get("llm_fallback") or []) if pid != prim]
 
 
 def mask(key: str) -> str:
@@ -95,7 +101,7 @@ def start_job(name: str, fn) -> bool:
         if JOB["running"]:
             return False
         JOB.update(running=True, name=name, log=[], progress=[0, 0], result=None, error=None, cancel=False,
-                   changes=[], issues=[], fatal=None)
+                   changes=[], issues=[], fatal=None, active="")
 
     def run():
         try:
@@ -224,12 +230,24 @@ def job_translate(ids, engine="google", overwrite=False):
         scenes[-1][1].append(e)
     cfg = load_settings()
     import llm
-    lcfg = llm_cfg(cfg)
-    lres = llm.resolve(lcfg)
-    eng_name = {"google": "Google", "llm": f"{lres['name']} · {lres['model'] or '(ยังไม่เลือกโมเดล)'}"}.get(
+    mode = {"engine": engine}
+
+    def on_switch(c):
+        with JOB_LOCK:
+            JOB["active"] = llm.label(c)
+
+    fo = llm.Failover(llm_chain(cfg), log=job_log, on_switch=on_switch) if engine == "llm" else None
+    fb_google = engine == "llm" and bool(cfg.get("fallback_google"))
+    lres = fo.res if fo else {}
+    eng_name = {"google": "Google", "llm": llm.label(fo.cfg) if fo and fo.cfg else ""}.get(
         engine, cfg.get("claude_model") or "claude-opus-5-5")
+    with JOB_LOCK:
+        JOB["active"] = eng_name
     job_log(f"แปลด้วย {eng_name}: {len(ents)} ข้อความ ใน {len(scenes)} ฉาก"
             + (f" (ใช้ชื่อจากสมุดชื่อตัวละคร {len(gloss)} ชื่อ)" if gloss else ""))
+    if fo and (len(fo.cfgs) > 1 or fb_google):
+        job_log("ลำดับ API (สลับเองเมื่อโควตาหมด): " + " → ".join(llm.label(c) for c in fo.cfgs)
+                + (" → Google" if fb_google else ""))
     if not ents:
         job_log("ไม่มีข้อความที่ต้องแปล (แปลไว้หมดแล้ว หรือไม่มีตัวอักษรที่ต้องแปล)")
     JOB["progress"] = [0, len(ents)]
@@ -306,9 +324,15 @@ def job_translate(ids, engine="google", overwrite=False):
         items = [{"text": e["text"],
                   "who": e["speaker"].strip("[]").rsplit(" ", 1)[0] if e.get("speaker") else ""} for e in batch]
         try:
-            out = llm.translate_robust(lcfg, items, gloss, llm_ctx.get(sn), cfg.get("claude_note", ""), "auto",
-                                       log=job_log, cancelled=lambda: JOB["cancel"])
+            out = fo.translate(items, gloss, llm_ctx.get(sn), cfg.get("claude_note", ""), "auto",
+                               cancelled=lambda: JOB["cancel"])
         except llm.Fatal as ex:
+            if fb_google:
+                job_log(f"  🔁 {ex}\n  🔁 สลับไปใช้ Google แปลต่อ")
+                mode["engine"] = "google"
+                with JOB_LOCK:
+                    JOB["active"] = "Google"
+                return False
             raise mt.Fatal(str(ex)) from None
         changes, lost = {}, []
         for e, tr in zip(batch, out):
@@ -322,7 +346,7 @@ def job_translate(ids, engine="google", overwrite=False):
             llm_ctx.setdefault(sn, []).extend((e["text"], changes[e["id"]]) for e in batch if e["id"] in changes)
             llm_ctx[sn] = llm_ctx[sn][-6:]
         if lost and not JOB["cancel"]:
-            issue(sn, lost, f"{lres['name']} แปลข้อความเหล่านี้ไม่ได้")
+            issue(sn, lost, f"{fo.res['name']} แปลข้อความเหล่านี้ไม่ได้")
         bad = [e for e in batch if e["id"] in changes and mt.missing_codes(e["text"], changes[e["id"]])]
         if bad:
             issue(sn, bad, "แปลแล้วแต่โค้ดควบคุมหาย (ตรวจด้วยตัวกรอง 'มีคำเตือน')")
@@ -368,21 +392,22 @@ def job_translate(ids, engine="google", overwrite=False):
             if JOB["cancel"]:
                 break
             job_log(f"[{si + 1}/{len(scenes)}] {sn} ({len(sents)} ข้อความ)")
-            if engine == "claude":
-                bl = mt.batches(sents)
-            elif engine == "llm":
-                bl = mt.batches(sents, lres["batch"], lres["chars"])
-            else:
-                bl = mt.batches(sents, 100000, 4500)
-            for batch in bl:
-                if JOB["cancel"]:
-                    break
-                if engine == "claude":
+            rest = list(sents)
+            while rest and not JOB["cancel"]:
+                # ทำทีละชุด เพราะเมื่อสลับ API ขนาดชุดเปลี่ยนตามตัวที่ใช้
+                eng = mode["engine"]
+                if eng == "claude":
+                    batch = next(mt.batches(rest))
                     run_claude(sn, batch)
-                elif engine == "llm":
-                    run_llm(sn, batch)
+                elif eng == "llm":
+                    r = fo.res
+                    batch = next(mt.batches(rest, r["batch"], r["chars"]))
+                    if run_llm(sn, batch) is False:
+                        continue    # สลับไป Google แล้ว แปลชุดเดิมใหม่
                 else:
+                    batch = next(mt.batches(rest, 100000, 4500))
                     run_google(sn, batch)
+                rest = rest[len(batch):]
     except mt.Fatal as ex:
         job_log(f"\n[หยุด] {ex}")
         with JOB_LOCK:
@@ -396,6 +421,8 @@ def job_translate(ids, engine="google", overwrite=False):
                                    "count": len(left), "reason": "ยังไม่ได้แปล เพราะงานหยุด: " + str(ex)})
     if JOB["cancel"]:
         job_log("หยุดแล้ว (คำแปลที่ได้บันทึกไว้แล้ว)")
+    if fo and fo.dead and (fo.cfg is not None or mode["engine"] == "google"):
+        job_log("สลับ API ระหว่างงาน: " + " → ".join(n for n, _r in fo.dead) + " → " + (JOB["active"] or "?"))
     if engine == "claude" and usage["in"]:
         price = next(((pi, po) for mid, _n, pi, po in mt.CLAUDE_MODELS if mid == model), (0, 0))
         cost = (usage["in"] * price[0] + usage["out"] * price[1]) / 1e6
@@ -527,7 +554,7 @@ class Handler(BaseHTTPRequestHandler):
             with JOB_LOCK:
                 return self._json({"running": JOB["running"], "name": JOB["name"], "log": JOB["log"][since:],
                                    "changes": JOB["changes"][cs:], "cn": len(JOB["changes"]),
-                                   "issues": JOB["issues"], "fatal": JOB["fatal"],
+                                   "issues": JOB["issues"], "fatal": JOB["fatal"], "active": JOB["active"],
                                    "n": len(JOB["log"]), "progress": JOB["progress"], "result": JOB["result"],
                                    "error": JOB["error"]})
         return self._send(404, b"not found", "text/plain")
@@ -771,10 +798,13 @@ class Handler(BaseHTTPRequestHandler):
                 if "claude_key" in b and b["claude_key"] is not None and "•" not in b["claude_key"]:
                     s["claude_key"] = b["claude_key"].strip()
                     changed = True
-                for k in ("claude_model", "claude_note", "line_max", "max_lines", "engine", "llm_provider"):
+                for k in ("claude_model", "claude_note", "line_max", "max_lines", "engine", "llm_provider",
+                          "llm_fallback", "fallback_google"):
                     if k in b:
                         s[k] = b[k]
                         changed = True
+                if "llm_fallback" in s and not isinstance(s["llm_fallback"], list):
+                    s["llm_fallback"] = []
                 if b.get("llm_provider"):
                     pd = s.setdefault("llm", {}).setdefault(b["llm_provider"], {})
                     for k in ("url", "model"):
@@ -793,10 +823,12 @@ class Handler(BaseHTTPRequestHandler):
                     "claude_model": s.get("claude_model", "claude-opus-5-5"), "claude_note": s.get("claude_note", ""),
                     "engine": s.get("engine", "google"),
                     "llm_provider": s.get("llm_provider", "ollama"),
+                    "llm_fallback": s.get("llm_fallback") or [], "fallback_google": bool(s.get("fallback_google")),
                     "llm": {pid: {"url": (s.get("llm") or {}).get(pid, {}).get("url") or d["url"],
                                   "model": (s.get("llm") or {}).get(pid, {}).get("model") or d["model"],
                                   "key_mask": mask((s.get("llm") or {}).get(pid, {}).get("key", "")),
-                                  "need_key": d["key"], "name": d["name"]}
+                                  "need_key": d["key"], "name": d["name"],
+                                  "ready": not __import__("llm").usable(llm_cfg(s, pid))}
                             for pid, d in __import__("llm").PROVIDERS.items()},
                     "models": [{"id": m, "name": n, "in": pi, "out": po} for m, n, pi, po in mt.CLAUDE_MODELS]}
         if path in ("/api/llm_models", "/api/llm_test"):

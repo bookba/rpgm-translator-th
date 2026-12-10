@@ -453,6 +453,11 @@ SETTINGS_TEMPLATE = {
                   "lmstudio (ในเครื่อง, model = ชื่อโมเดลที่โหลดใน LM Studio) | "
                   "gemini (key จาก aistudio.google.com/apikey, model gemini-3.5-flash-lite) | "
                   "groq (key จาก console.groq.com/keys, model llama-3.3-70b-versatile) · url เว้นว่าง = ค่าเริ่มต้น"),
+    "llm_fallback": [],
+    "_llm_fallback_help": ("API สำรอง เรียงตามลำดับ สลับให้เองเมื่อตัวหลักโควตาหมด/key ใช้ไม่ได้ เช่น "
+                           '[{"provider": "groq", "key": "gsk_..."}, {"provider": "ollama", "model": "qwen2.5:7b"}]'),
+    "fallback_google": False,
+    "_fallback_google_help": "true = ถ้า AI ทุกตัวใช้ไม่ได้ ให้ใช้ Google แปลส่วนที่เหลือต่อ",
     "note": "",
     "_note_help": "คำสั่งเพิ่มเติมถึง AI เช่น ให้นางเอกพูดลงท้ายค่ะ",
 }
@@ -509,8 +514,13 @@ def translate_folder(d: str, src_lang: str = "ja") -> None:
     if engine == "llm":
         import llm
         llm_cfg = settings.get("llm") or {}
-        llm_c = llm.resolve(llm_cfg)
-        log(f"แปลด้วย {llm_c['name']} · โมเดล {llm_c['model'] or '(ยังไม่ได้ตั้ง)'} (ตั้งค่าใน {SETTINGS_FILE})")
+        fbs = [c for c in (settings.get("llm_fallback") or []) if isinstance(c, dict) and c.get("provider")]
+        fo = llm.Failover([llm_cfg] + fbs, log=log)
+        fb_google = bool(settings.get("fallback_google"))
+        log(f"แปลด้วย {llm.label(fo.cfg)} (ตั้งค่าใน {SETTINGS_FILE})")
+        if len(fo.cfgs) > 1 or fb_google:
+            log("ลำดับ API (สลับเองเมื่อโควตาหมด): " + " → ".join(llm.label(c) for c in fo.cfgs)
+                + (" → Google" if fb_google else ""))
     else:
         log("แปลด้วย Google (เปลี่ยนเป็น AI ในเครื่อง / Gemini / Groq ได้ที่ " + SETTINGS_FILE + ")")
     build_glossary(d, files, cache)
@@ -551,7 +561,7 @@ def translate_folder(d: str, src_lang: str = "ja") -> None:
         if engine == "llm":
             batches = []
             for p in pieces:
-                if batches and len(batches[-1]) < llm_c["batch"] and sum(map(len, batches[-1])) + len(p) <= llm_c["chars"]:
+                if batches and len(batches[-1]) < fo.res["batch"] and sum(map(len, batches[-1])) + len(p) <= fo.res["chars"]:
                     batches[-1].append(p)
                 else:
                     batches.append([p])
@@ -571,12 +581,18 @@ def translate_folder(d: str, src_lang: str = "ja") -> None:
         done = 0
         if engine == "llm":
             ctx: list[tuple[str, str]] = []
+            to_google = False
             for bi, batch in enumerate(batches, 1):
                 try:
-                    result = llm.translate_robust(llm_cfg, [{"text": p} for p in batch], glossary, ctx,
-                                                  settings.get("note", ""), SRC_LANG, log=log)
+                    result = fo.translate([{"text": p} for p in batch], glossary, ctx,
+                                          settings.get("note", ""), SRC_LANG)
                 except llm.Fatal as e:
                     apply_and_save()
+                    if fb_google:
+                        log(f"  🔁 {e}\n  🔁 สลับไปใช้ Google แปลส่วนที่เหลือต่อ")
+                        engine = "google"
+                        to_google = True
+                        break
                     log(f"\n[หยุด] {e}\nงานที่แปลแล้วบันทึกไว้ แก้ปัญหาแล้วรันใหม่จะทำต่อจากเดิม")
                     return
                 for p_, tr in zip(batch, result):
@@ -587,9 +603,14 @@ def translate_folder(d: str, src_lang: str = "ja") -> None:
                 if bi % 5 == 0 or bi == len(batches):
                     apply_and_save()
                     log(f"  {done}/{len(pieces)} ชิ้น  ({(time.time() - t0) / 60:.1f} นาที)")
-            apply_and_save()
-            grand += len(todo_idx)
-            continue
+            if not to_google:
+                apply_and_save()
+                grand += len(todo_idx)
+                continue
+            # Google แปลชิ้นที่เหลือของไฟล์นี้ต่อ (ไฟล์ถัดไปใช้ Google ทั้งหมด)
+            pieces = [p for p in pieces if p not in cache]
+            batches = chunk_texts(pieces)
+            done = 0
         with ThreadPoolExecutor(WORKERS) as ex:
             for bi, (batch, result) in enumerate(zip(batches, ex.map(translate_context, batches)), 1):
                 for s, tr in zip(batch, result):

@@ -266,8 +266,8 @@ def translate_robust(cfg: dict, items: list[dict], glossary=None, context=None, 
             out, _lost = translate_lines(cfg, items, glossary, context, note, src_lang)
             return out
         except RateLimited as e:
-            if waited >= max_wait_total:
-                raise Fatal(f"{e} รอนานเกิน {int(max_wait_total / 60)} นาทีแล้ว") from None
+            if waited + e.wait > max_wait_total:
+                raise Fatal(f"{e} ต้องรอนานเกิน {max(1, int(max_wait_total / 60))} นาที") from None
             log(f"    {e} รอ {int(e.wait)} วินาทีแล้วลองใหม่")
             end = time.time() + e.wait
             while time.time() < end and not cancelled():
@@ -286,6 +286,113 @@ def translate_robust(cfg: dict, items: list[dict], glossary=None, context=None, 
                 return [None] * len(items)
             log(f"    {e} ลองใหม่")
             time.sleep(3)
+
+
+# ------------------------------------------------------------ สลับ API อัตโนมัติ
+def usable(cfg: dict) -> str:
+    """คืน "" ถ้าใช้ได้ ไม่งั้นคืนเหตุผล"""
+    c = resolve(cfg)
+    if c["need_key"] and not c["key"]:
+        return "ยังไม่ได้ใส่ API key"
+    if not c["model"]:
+        return "ยังไม่ได้เลือกโมเดล"
+    if not c["url"]:
+        return "ยังไม่ได้ใส่ที่อยู่ API"
+    return ""
+
+
+def label(cfg: dict) -> str:
+    c = resolve(cfg)
+    return f"{c['name']} · {c['model'] or '?'}"
+
+
+class Exhausted(Fatal):
+    """API ทุกตัวในลำดับใช้ไม่ได้แล้ว"""
+
+
+class Failover:
+    """แปลด้วย API ตัวแรกในลำดับ ถ้าโควตาหมด / key ใช้ไม่ได้ / ต้องรอนาน / ล้มเหลวติดกัน
+    ให้สลับไปตัวถัดไปเอง แล้วแปลชุดเดิมซ้ำ (งานที่แปลแล้วไม่หาย)"""
+
+    def __init__(self, cfgs: list[dict], log=print, on_switch=None, switch_wait: float = 120, max_fail: int = 2):
+        self.log = log
+        self.on_switch = on_switch or (lambda cfg: None)
+        self.cfgs = []
+        seen = set()
+        for i, cfg in enumerate(cfgs):
+            c = resolve(cfg)
+            k = (c["url"], c["model"], c["key"])
+            if k in seen:
+                continue
+            why = usable(cfg)
+            if why:
+                if i:
+                    log(f"  (ข้าม API สำรอง {c['name']}: {why})")
+                else:
+                    self.cfgs.append(cfg)   # ตัวหลักใช้ไม่ได้ ให้ translate_lines บอกเหตุผล แล้วสลับต่อ
+                continue
+            seen.add(k)
+            self.cfgs.append(cfg)
+        self.i = 0
+        self.fails = 0
+        self.switch_wait = switch_wait
+        self.max_fail = max_fail
+        self.dead: list[tuple[str, str]] = []
+
+    @property
+    def cfg(self) -> dict | None:
+        return self.cfgs[self.i] if self.i < len(self.cfgs) else None
+
+    @property
+    def res(self) -> dict:
+        return resolve(self.cfg or {})
+
+    def has_next(self) -> bool:
+        return self.i + 1 < len(self.cfgs)
+
+    def switch(self, reason: str) -> None:
+        cur = self.cfg
+        self.dead.append((label(cur) if cur else "?", reason))
+        self.i += 1
+        self.fails = 0
+        if self.cfg is None:
+            raise Exhausted(reason if len(self.dead) < 2 else
+                            "API ทุกตัวในลำดับใช้ไม่ได้แล้ว: " + " | ".join(f"{n}: {r}" for n, r in self.dead))
+        self.log(f"  🔁 {label(cur)} ใช้ต่อไม่ได้ ({reason})\n  🔁 สลับไปใช้ {label(self.cfg)} แปลต่อ")
+        self.on_switch(self.cfg)
+
+    def translate(self, items, glossary=None, context=None, note="", src_lang="auto",
+                  cancelled=lambda: False) -> list[str | None]:
+        while True:
+            if self.cfg is None:
+                raise Exhausted("ไม่มี API ที่ใช้ได้")
+            wait = self.switch_wait if self.has_next() else 3600
+            try:
+                out = translate_robust(self.cfg, items, glossary, context, note, src_lang,
+                                       log=self.log, cancelled=cancelled, max_wait_total=wait)
+            except Fatal as e:
+                self.switch(str(e))
+                continue
+            if cancelled():
+                return out
+            if items and all(t is None for t in out) and self.has_next():
+                self.fails += 1
+                if self.fails >= self.max_fail:
+                    self.switch(f"แปลไม่ได้ติดกัน {self.fails} ชุด")
+                    continue
+                # ชุดเดียวพัง (เซิร์ฟเวอร์ล่มชั่วคราว / ตัวกรองเนื้อหา) ลองชุดนี้กับตัวถัดไปครั้งเดียว
+                alt = self.cfgs[self.i + 1]
+                try:
+                    out2 = translate_robust(alt, items, glossary, context, note, src_lang, log=self.log,
+                                            cancelled=cancelled, max_wait_total=self.switch_wait)
+                except Fatal:
+                    return out
+                if any(t is not None for t in out2):
+                    self.log(f"  ↪ ชุดนี้ใช้ {label(alt)} แปลแทน")
+                return [a if a is not None else b for a, b in zip(out2, out)]
+            if any(t is not None for t in out):
+                self.fails = 0
+            return out
 
 
 def test(cfg: dict) -> str:
