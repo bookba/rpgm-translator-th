@@ -45,6 +45,13 @@ SYSTEM_SUB = {
 FIELD_TH = {"name": "ชื่อ", "nickname": "ฉายา", "profile": "โปรไฟล์", "description": "คำอธิบาย",
             "message1": "ข้อความ 1", "message2": "ข้อความ 2", "message3": "ข้อความ 3", "message4": "ข้อความ 4"}
 THAI_RE = re.compile(r"[฀-๿]")
+# อักษรญี่ปุ่น/จีน/เกาหลี (คานะ คันจิ ฮันกึล) ที่ยังเหลืออยู่ = ยังแปลไม่ครบ
+CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\uac00-\ud7af]")
+
+
+def already_thai(text: str) -> bool:
+    """ข้อความในไฟล์เกมเป็นภาษาไทยอยู่แล้ว (เช่นแปลเองทับไฟล์เกม) และไม่มีภาษาญี่ปุ่น/จีนเหลือ"""
+    return bool(THAI_RE.search(text or "")) and not CJK_RE.search(text)
 HEADER_RE = re.compile(r"^\s*<<<\s*(\d+)\s*(?:\|[^>\n]*)?>>>[ \t]*(.*)$")
 
 
@@ -301,6 +308,21 @@ class Project:
             if n:
                 self.recovered = n
                 self.save()
+        n = self.mark_already_thai()
+        if n:
+            self.already_thai = n
+            self.save()
+
+    def mark_already_thai(self) -> int:
+        """ต้นฉบับที่เป็นไทยอยู่แล้ว -> นับว่าแปลแล้ว (คำแปล = ต้นฉบับ) จะได้ไม่ถูกเลือกไปแปล/ส่งออกซ้ำ
+        ตอนใส่ลงเกมข้ามให้เอง เพราะคำแปลเท่ากับต้นฉบับ"""
+        n = 0
+        with self.lock:
+            for e in self.entries:
+                if not self.tr.get(e["key"]) and already_thai(e["text"]):
+                    self.tr[e["key"]] = e["text"]
+                    n += 1
+        return n
 
     def _has_any_backup(self) -> bool:
         for f in os.listdir(os.path.join(self.www, "data")):
@@ -368,6 +390,7 @@ class Project:
             "title": self.title, "root": self.root, "www": self.www, "engine": self.engine,
             "groups": self.groups, "other_cats": OTHER_CATS, "errors": self.load_errors,
             "recovered": getattr(self, "recovered", 0),
+            "already_thai": getattr(self, "already_thai", 0),
             "glossary": self.glossary,
             "fit": self.fit_cfg(), "fit_widths": fit.width_table(),
             "entries": [{"id": e["id"], "g": e["group"], "t": e["t"], "s": e.get("sub", ""), "l": e["label"],
