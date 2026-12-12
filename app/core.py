@@ -52,6 +52,64 @@ CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff6
 def already_thai(text: str) -> bool:
     """ข้อความในไฟล์เกมเป็นภาษาไทยอยู่แล้ว (เช่นแปลเองทับไฟล์เกม) และไม่มีภาษาญี่ปุ่น/จีนเหลือ"""
     return bool(THAI_RE.search(text or "")) and not CJK_RE.search(text)
+
+
+# โค้ดควบคุมในข้อความเกม (ห้ามแปล) เช่น \N[1] \C[2] \V[3] \I[5] \{ \! \. %1 <WordWrap>
+GAME_CODE_RE = re.compile(r"\\+[A-Za-z]+\[[^\]\n]*\]|\\+[A-Za-z]+<[^>\n]*>|\\+[{}$.|!><^]"
+                          r"|\\+[A-Za-z]{1,2}(?![A-Za-z])|%\d+|<[^<>\n]{1,40}>")
+# เครื่องหมายแทนโค้ดตอน Export ⟦1⟧ (รับแบบที่ AI เขียนเพี้ยนด้วย เช่น ⟦ 1 ⟧ [[1]] 〚1〛)
+CODE_PH_RE = re.compile(r"(?:⟦|〚|\[\[)\s*(\d+)\s*(?:⟧|〛|\]\])")
+BSL = r"(?:\\+|＼|¥|￥)"
+
+
+def mask_codes(text: str) -> str:
+    """แทนโค้ดควบคุมด้วย ⟦1⟧ ⟦2⟧ ... (นับใหม่ทุกข้อความ) กัน AI แปล/แก้โค้ด"""
+    n = 0
+
+    def rep(m):
+        nonlocal n
+        n += 1
+        return f"⟦{n}⟧"
+    return GAME_CODE_RE.sub(rep, text)
+
+
+def code_key(c: str) -> str:
+    # \n[1] กับ \N[1] ในเกมใช้แทนกันได้ (RPG Maker ไม่สนตัวพิมพ์เล็ก/ใหญ่)
+    return c.lower() if c.startswith("\\") else c
+
+
+def restore_codes(orig: str, tr: str) -> tuple[str, list[str]]:
+    """ใส่โค้ดของต้นฉบับกลับ: ⟦n⟧ -> โค้ดตัวที่ n และซ่อมโค้ดที่ AI ทำเพี้ยน
+    (หาย backslash, backslash กลายเป็น ＼/¥, วงเล็บเต็มความกว้าง) คืน (คำแปล, โค้ดที่ยังหาย)"""
+    codes = GAME_CODE_RE.findall(orig)
+    if codes and CODE_PH_RE.search(tr):
+        tr = CODE_PH_RE.sub(lambda m: codes[int(m.group(1)) - 1] if 0 < int(m.group(1)) <= len(codes) else "", tr)
+    have = [code_key(c) for c in GAME_CODE_RE.findall(tr)]
+    missing = []
+    for c in codes:
+        k = code_key(c)
+        if k in have:
+            have.remove(k)
+            continue
+        m = re.fullmatch(r"\\+([A-Za-z]+)\[([^\]]*)\]", c)
+        fixed = False
+        if m:
+            pat = re.compile(rf"(?:{BSL})?{re.escape(m.group(1))}\s*[\[［]\s*{re.escape(m.group(2))}\s*[\]］]", re.I)
+            for mm in pat.finditer(tr):
+                if code_key(mm.group(0)) != k:  # ตัวที่ถูกอยู่แล้วนับไปแล้ว
+                    tr = tr[:mm.start()] + c + tr[mm.end():]
+                    fixed = True
+                    break
+        elif c.startswith("\\") and len(c.lstrip("\\")) == 1:
+            mm = re.search(rf"(?:＼|¥|￥){re.escape(c.lstrip(chr(92)))}", tr)
+            if mm:
+                tr = tr[:mm.start()] + c + tr[mm.end():]
+                fixed = True
+        if not fixed:
+            missing.append(c)
+    return tr, missing
+
+
 HEADER_RE = re.compile(r"^\s*<<<\s*(\d+)\s*(?:\|[^>\n]*)?>>>[ \t]*(.*)$")
 
 
@@ -466,7 +524,8 @@ class Project:
             ents = [e for e in ents if not self.tr.get(e["key"])]
         return ents
 
-    def export_text(self, ents, fmt: str = "txt", with_tr: bool = False, speaker: bool = True) -> str:
+    def export_text(self, ents, fmt: str = "txt", with_tr: bool = False, speaker: bool = True,
+                    mask: bool = False) -> str:
         if fmt == "json":
             return json.dumps([{"id": e["id"], "context": self._ctx_line(e), "original": e["text"],
                                 "translation": self.tr.get(e["key"], "")} for e in ents],
@@ -481,6 +540,8 @@ class Project:
         out = []
         for e in ents:
             text = self.tr.get(e["key"]) if with_tr and self.tr.get(e["key"]) else e["text"]
+            if mask and text == e["text"]:
+                text = mask_codes(text)
             sp = e["speaker"].strip("[]").rsplit(" ", 1)[0] if speaker and e["speaker"] else ""
             out.append(f"<<<{e['id']}|{sp}>>>" if sp else f"<<<{e['id']}>>>")
             out.append(text)
@@ -536,6 +597,7 @@ class Project:
                 pairs[cur] = "\n".join(buf)
         changed = {}
         skipped_same = 0
+        code_lost: list[int] = []
         for i, tr in pairs.items():
             if not (0 <= i < len(self.entries)):
                 continue
@@ -544,6 +606,9 @@ class Project:
             # ตัดบรรทัดว่างท้ายที่ AI ชอบเติม แต่คงบรรทัดว่างกลางข้อความ
             if not tr.strip():
                 continue
+            tr, lost = restore_codes(e["text"], tr)
+            if lost:
+                code_lost.append(i)
             if tr == e["text"]:
                 skipped_same += 1
                 continue
@@ -551,6 +616,7 @@ class Project:
         self.set_tr(changed)
         self.save()
         return {"count": len(changed), "found": len(pairs), "same": skipped_same,
+                "code_lost": [i for i in code_lost if i in changed],
                 "changed": {str(k): v for k, v in changed.items()}}
 
     def import_texts_folder(self, d: str) -> dict:

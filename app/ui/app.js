@@ -37,10 +37,13 @@ const AI_PROMPT = `แปลข้อความจากเกม RPG Maker �
 5. ตอบกลับเฉพาะผลลัพธ์ในรูปแบบเดิมทั้งหมด ใส่ไว้ในกล่อง code block
 `;
 
+const AI_PROMPT_MASK_RULE = "3. เครื่องหมาย ⟦1⟧ ⟦2⟧ ... คือโค้ดของเกม (ชื่อตัวละคร สี ไอคอน หยุดรอ ฯลฯ) ห้ามแปล ห้ามลบ ห้ามแก้ตัวเลข ให้คงไว้ทุกตัวในตำแหน่งที่เหมาะสมของประโยคแปล\n";
+function aiPrompt(mask) { return mask ? AI_PROMPT.replace(/^3\..*\n/m, AI_PROMPT_MASK_RULE) : AI_PROMPT; }
+
 function loadSettings() {
   let s = {};
   try { s = JSON.parse(localStorage.getItem("rpgmtr") || "{}"); } catch (e) { /* ignore */ }
-  return Object.assign({ theme: "dark", lineMax: 40, maxLines: 4, chunk: 8000, prompt: true }, s);
+  return Object.assign({ theme: "dark", lineMax: 40, maxLines: 4, chunk: 8000, prompt: true, maskCodes: true }, s);
 }
 function saveSettingsLocal() { try { localStorage.setItem("rpgmtr", JSON.stringify(S.settings)); } catch (e) { /* ignore */ } }
 document.documentElement.dataset.theme = S.settings.theme;
@@ -512,9 +515,10 @@ function warnings(e) {
   const w = [];
   const tr = e.tr || "";
   if (!tr) return w;
+  const ck = (c) => c.startsWith("\\") ? c.toLowerCase() : c; // \n[1] = \N[1] ในเกม
   const codes = (e.o.match(CODE_RE) || []);
-  const trCodes = (tr.match(CODE_RE) || []);
-  const miss = codes.filter((c) => { const i = trCodes.indexOf(c); if (i >= 0) { trCodes.splice(i, 1); return false; } return true; });
+  const trCodes = (tr.match(CODE_RE) || []).map(ck);
+  const miss = codes.filter((c) => { const i = trCodes.indexOf(ck(c)); if (i >= 0) { trCodes.splice(i, 1); return false; } return true; });
   if (miss.length) w.push(["bad", "โค้ดหาย: " + [...new Set(miss)].join(" ")]);
   if (e.t === "msg") {
     const lines = tr.split("\n");
@@ -741,6 +745,7 @@ async function openExport(defScope) {
     <div class="field opts">
       <label><input type="checkbox" id="exTodo" checked> เฉพาะที่ยังไม่แปล</label>
       <label><input type="checkbox" id="exPrompt" ${S.settings.prompt ? "checked" : ""}> ใส่คำสั่งสำหรับ AI ไว้ด้านบน</label>
+      <label title="เช่น \\N[1] \\C[2] จะกลายเป็น ⟦1⟧ ⟦2⟧ ตอน Import โปรแกรมจะใส่โค้ดจริงกลับให้เอง"><input type="checkbox" id="exMask" ${S.settings.maskCodes ? "checked" : ""}> แทนโค้ดเกมด้วย ⟦1⟧ ⟦2⟧ (กัน AI แปล/แก้โค้ด)</label>
     </div>
     <div class="field"><label class="h">รูปแบบ</label><div class="opts">
       <label><input type="radio" name="fmt" value="txt" checked> ข้อความสำหรับ AI (&lt;&lt;&lt;เลข&gt;&gt;&gt;)</label>
@@ -761,13 +766,14 @@ async function openExport(defScope) {
     const fmt = $("input[name=fmt]:checked", body).value;
     S.settings.chunk = +$("#exChunk").value || 8000;
     S.settings.prompt = $("#exPrompt").checked;
+    S.settings.maskCodes = $("#exMask").checked;
     saveSettingsLocal();
-    const r = await api("/api/export", { ids: scopeIds(scope), fmt, only_untranslated: $("#exTodo").checked });
+    const r = await api("/api/export", { ids: scopeIds(scope), fmt, only_untranslated: $("#exTodo").checked, mask_codes: fmt === "txt" && S.settings.maskCodes });
     state.fmt = fmt;
     state.text = r.text;
     state.count = r.count;
     state.chunks = fmt === "txt" ? splitChunks(r.text, S.settings.chunk) : [r.text];
-    const pre = fmt === "txt" && S.settings.prompt ? AI_PROMPT + glossPrompt(r.text) + "\n" : "";
+    const pre = fmt === "txt" && S.settings.prompt ? aiPrompt(S.settings.maskCodes) + glossPrompt(r.text) + "\n" : "";
     state.pre = pre;
     $("#exPreview").value = (pre + state.chunks[0]).slice(0, 200000);
     $("#exInfo").textContent = `${r.count} ข้อความ · ${r.text.length.toLocaleString()} ตัวอักษร` + (state.chunks.length > 1 ? ` · ${state.chunks.length} ชุด` : "");
@@ -793,7 +799,7 @@ async function openExport(defScope) {
       path = def.path;
     }
     const scope = $("input[name=scope]:checked", body).value;
-    const r = await api("/api/export", { ids: scopeIds(scope), fmt: state.fmt, only_untranslated: $("#exTodo").checked, save_path: path });
+    const r = await api("/api/export", { ids: scopeIds(scope), fmt: state.fmt, only_untranslated: $("#exTodo").checked, mask_codes: state.fmt === "txt" && S.settings.maskCodes, save_path: path });
     toast("บันทึกแล้ว: " + r.path, "ok", 6000);
   };
   await refresh();
@@ -862,7 +868,13 @@ function afterImport(r) {
   closeModal();
   let msg = `นำเข้าคำแปลแล้ว ${r.count} รายการ`;
   if (r.found !== undefined && r.found !== r.count) msg += ` (พบ ${r.found}, ข้ามที่ว่าง/เหมือนต้นฉบับ ${r.found - r.count})`;
-  toast(msg, r.count ? "ok" : "err", 7000);
+  if (r.code_lost && r.code_lost.length) {
+    msg += `\n⚠ ${r.code_lost.length} รายการโค้ดเกมหาย/ถูกแก้ (เช่น \\N[1]) กดตัวกรอง "มีคำเตือน" เพื่อแก้`;
+    S.filter = "warn";
+    $$("#segFilter button").forEach((x) => x.classList.toggle("active", x.dataset.f === "warn"));
+    renderList();
+  }
+  toast(msg, r.count ? (r.code_lost && r.code_lost.length ? "err" : "ok") : "err", 10000);
 }
 function applyChanged(changed) {
   for (const [id, tr] of Object.entries(changed)) {
@@ -1263,7 +1275,7 @@ function openHelp() {
     <ul><li>แท็บ <b>บทสนทนา / ฉาก</b> แบ่งตามแผนที่ และ event ในแผนที่ (กด ▶ เพื่อดู event ย่อย) รวมถึงเหตุการณ์ส่วนกลางและฉากต่อสู้</li>
     <li>แท็บ <b>ข้อความอื่นๆ</b> แบ่งเป็นหมวด ตัวละคร อาชีพ สกิล ไอเท็ม อาวุธ ชุดเกราะ ศัตรู สถานะ ระบบ/เมนู ปลั๊กอิน</li>
     <li>พิมพ์คำแปลในช่องขวา บันทึกอัตโนมัติ · <code>Ctrl+Enter</code> หรือ <code>Alt+↓</code> ไปช่องถัดไป · ปุ่ม → คัดลอกต้นฉบับ</li>
-    <li>ข้อความสีม่วงคือโค้ดควบคุม (เช่น <code>\\C[2]</code> สี, <code>\\N[1]</code> ชื่อตัวละคร) ต้องคงไว้ในคำแปล ถ้าหายจะมีคำเตือนสีแดง</li>
+    <li>ข้อความในกรอบสีม่วงคือโค้ดควบคุม ห้ามแปล (เช่น <code>\\C[2]</code> สี, <code>\\N[1]</code> ชื่อตัวละคร) ต้องคงไว้ในคำแปล ถ้าหายจะมีคำเตือนสีแดง</li>
     <li>ช่องว่าง = ใช้ข้อความเดิม</li></ul>
     <h3>3. ให้ AI แปล (ChatGPT / Claude / Gemini)</h3>
     <ul><li>กด <b>⬇ Export</b> เลือกฉาก/หมวดที่จะแปล ติ๊ก "เฉพาะที่ยังไม่แปล" แล้วกดคัดลอกทีละชุด ไปวางในแชท AI</li>

@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 IS_WIN = os.name == "nt"
 
 STATE = {
@@ -688,7 +688,8 @@ class Handler(BaseHTTPRequestHandler):
             ids = b.get("ids")
             ents = p.select(ids, bool(b.get("only_untranslated")))
             fmt = b.get("fmt", "txt")
-            text = p.export_text(ents, fmt, bool(b.get("with_tr")), b.get("speaker", True))
+            text = p.export_text(ents, fmt, bool(b.get("with_tr")), b.get("speaker", True),
+                                 bool(b.get("mask_codes")))
             out = {"text": text, "count": len(ents)}
             if b.get("save_path"):
                 with open(b["save_path"], "w", encoding="utf-8-sig" if fmt == "csv" else "utf-8", newline="") as f:
