@@ -122,7 +122,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 .chip.t.script { color: var(--bad); border-color: var(--bad); }
 .meta .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .orig { background: var(--orig-bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; white-space: pre-wrap; word-break: break-word; line-height: 1.55; font-family: var(--font); position: relative; }
-.orig .code, .hl .code { color: var(--code); font-family: var(--mono); font-size: 12px; }
+.orig .code, .hl .code { color: var(--code); font-family: var(--mono); font-size: 12px;
+  background: color-mix(in srgb, var(--code) 16%, transparent); border: 1px solid color-mix(in srgb, var(--code) 45%, transparent);
+  border-radius: 4px; padding: 0 3px; margin: 0 1px; white-space: nowrap; }
 .orig .copy { position: absolute; right: 4px; top: 4px; opacity: 0; }
 .orig:hover .copy { opacity: .9; }
 .trcell { display: flex; flex-direction: column; gap: 3px; }
