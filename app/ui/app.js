@@ -173,6 +173,7 @@ async function loadProject() {
   document.title = p.title + " - RPGM Translator TH";
   if (p.errors && p.errors.length) toast("อ่านบางไฟล์ไม่ได้:\n" + p.errors.slice(0, 5).join("\n"), "err", 9000);
   if (p.recovered) toast(`พบคำแปลเดิมในไฟล์เกม (ที่เคยแปลด้วยโปรแกรมเดิม) ดึงกลับมาให้ ${p.recovered} รายการ`, "ok", 9000);
+  if (p.already_thai) toast(`พบข้อความที่เป็นภาษาไทยอยู่แล้ว ${p.already_thai} รายการ นับว่าแปลแล้วให้ (ปุ่ม "ยังไม่แปล" / แปลที่เหลือ / ส่งออกเฉพาะที่ยังไม่แปล จะข้ามข้อความพวกนี้)`, "ok", 12000);
   const firstDialog = p.groups.find((g) => g.kind !== "other");
   S.tab = firstDialog ? "dialog" : "other";
   setTab(S.tab);
