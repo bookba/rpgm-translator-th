@@ -43,7 +43,7 @@ function aiPrompt(mask) { return mask ? AI_PROMPT.replace(/^3\..*\n/m, AI_PROMPT
 function loadSettings() {
   let s = {};
   try { s = JSON.parse(localStorage.getItem("rpgmtr") || "{}"); } catch (e) { /* ignore */ }
-  return Object.assign({ theme: "dark", lineMax: 40, maxLines: 4, chunk: 8000, prompt: true, maskCodes: true }, s);
+  return Object.assign({ theme: "dark", lineMax: 40, maxLines: 4, chunk: 8000, chunkBy: "chars", chunkN: 50, prompt: true, maskCodes: true }, s);
 }
 function saveSettingsLocal() { try { localStorage.setItem("rpgmtr", JSON.stringify(S.settings)); } catch (e) { /* ignore */ } }
 document.documentElement.dataset.theme = S.settings.theme;
@@ -168,6 +168,8 @@ async function loadProject() {
   S.groups = {};
   for (const g of p.groups) { S.groups[g.id] = g; S.byGroup[g.id] = []; }
   for (const e of S.entries) S.byGroup[e.g].push(e);
+  S.same = new Map();
+  for (const e of S.entries) { const a = S.same.get(e.o); if (a) a.push(e.id); else S.same.set(e.o, [e.id]); }
   $("#welcome").classList.add("hidden");
   $("#editor").classList.remove("hidden");
   $("#gameTitle").textContent = p.title;
@@ -176,6 +178,7 @@ async function loadProject() {
   document.title = p.title + " - RPGM Translator TH";
   if (p.errors && p.errors.length) toast("อ่านบางไฟล์ไม่ได้:\n" + p.errors.slice(0, 5).join("\n"), "err", 9000);
   if (p.recovered) toast(`พบคำแปลเดิมในไฟล์เกม (ที่เคยแปลด้วยโปรแกรมเดิม) ดึงกลับมาให้ ${p.recovered} รายการ`, "ok", 9000);
+  if (p.no_words) toast(`พบข้อความที่มีแต่โค้ดเกม/ตัวเลข/เครื่องหมาย (เช่น \\N[1] หรือ ……) ${p.no_words} รายการ ใช้ต้นฉบับให้เลย ไม่ต้องแปล`, "ok", 10000);
   if (p.already_thai) toast(`พบข้อความที่เป็นภาษาไทยอยู่แล้ว ${p.already_thai} รายการ นับว่าแปลแล้วให้ (ปุ่ม "ยังไม่แปล" / แปลที่เหลือ / ส่งออกเฉพาะที่ยังไม่แปล จะข้ามข้อความพวกนี้)`, "ok", 12000);
   const firstDialog = p.groups.find((g) => g.kind !== "other");
   S.tab = firstDialog ? "dialog" : "other";
@@ -499,12 +502,31 @@ function rowEl(e) {
       ${lbl ? `<span class="lbl" title="${esc(lbl)}">${esc(lbl)}</span>` : ""}
       <button class="btn small gone" title="แปลข้อความนี้ด้วย Google (ใช้ชื่อจากสมุดชื่อตัวละคร)">🌐 Google</button>
     </div>
-    <div class="orig">${hlCodes(e.o)}<button class="btn small copy" title="คัดลอกต้นฉบับไปช่องคำแปล">→</button></div>
+    <div class="orig">${hlCodes(e.o)}<button class="btn small copy" title="คัดลอกต้นฉบับไปช่องคำแปล">→</button>${sameCount(e) > 1 ? `<button class="btn small same" title="ใช้คำแปลในช่องนี้กับทุกข้อความที่ต้นฉบับเหมือนกันทุกตัวอักษร (ถ้าช่องคำแปลว่าง = ใช้ต้นฉบับ ไม่ต้องแปล)">≡ ทั้งหมด ${sameCount(e)}</button>` : ""}</div>
     <div class="trcell"><textarea rows="1" spellcheck="false" placeholder="พิมพ์คำแปล...">${esc(e.tr || "")}</textarea><div class="warns"></div></div>`;
   const ta = $("textarea", r);
   if (e.tr) ta.classList.add("done");
   showWarns(e, r);
   return r;
+}
+function sameCount(e) { return S.same ? (S.same.get(e.o) || []).length : 0; }
+// ใช้คำแปลเดียวกันกับทุกข้อความที่ต้นฉบับเหมือนกัน (ช่องว่าง = คงต้นฉบับ)
+function applySame(row) {
+  const e = S.entries[+row.dataset.id];
+  const tr = $("textarea", row).value.trim() ? $("textarea", row).value : e.o;
+  const ids = S.same.get(e.o) || [];
+  let n = 0;
+  for (const id of ids) {
+    const x = S.entries[id];
+    if (x.tr === tr) continue;
+    x.tr = tr;
+    S.dirty[id] = tr;
+    n++;
+    const r = $(`.row[data-id="${id}"]`);
+    if (r) { const ta = $("textarea", r); ta.value = tr; ta.classList.add("done"); autosize(ta); showWarns(x, r); }
+  }
+  if (n) markDirty(e.id, tr);
+  toast(n ? `ใส่ "${tr.length > 30 ? tr.slice(0, 30) + "…" : tr}" ให้ ${ids.length} ข้อความที่ต้นฉบับเหมือนกันแล้ว` + (tr === e.o ? " (คงต้นฉบับ ไม่ต้องแปล)" : "") : "ทุกข้อความที่เหมือนกันใช้คำนี้อยู่แล้ว", "ok", 5000);
 }
 function autosize(ta) {
   ta.style.height = "auto";
@@ -633,6 +655,8 @@ function onListClick(ev) {
   if (fw) { fitPreview(S.entries[+fw.closest(".row").dataset.id]); return; }
   const g = ev.target.closest(".gone");
   if (g) { googleOne(g.closest(".row"), g); return; }
+  const sm = ev.target.closest(".same");
+  if (sm) { applySame(sm.closest(".row")); return; }
   const b = ev.target.closest(".copy");
   if (!b) return;
   const row = b.closest(".row");
@@ -753,8 +777,9 @@ async function openExport(defScope) {
       <label><input type="radio" name="fmt" value="json"> JSON</label>
     </div></div>
     <div class="field"><label class="h">แบ่งเป็นชุดสำหรับวางในแชท AI</label>
-      <div class="opts"><label>ชุดละประมาณ <input type="number" id="exChunk" value="${S.settings.chunk}" min="500" step="500" style="width:100px"> ตัวอักษร</label>
-      <span class="muted small">(AI ส่วนใหญ่รับได้ราว 5,000-15,000 ตัวอักษรต่อครั้ง)</span></div>
+      <div class="opts"><label><input type="radio" name="chunkBy" value="chars" ${S.settings.chunkBy !== "count" ? "checked" : ""}> ชุดละไม่เกิน <input type="number" id="exChunk" value="${S.settings.chunk}" min="500" step="500" style="width:90px"> ตัวอักษร</label>
+      <label><input type="radio" name="chunkBy" value="count" ${S.settings.chunkBy === "count" ? "checked" : ""}> ชุดละ <input type="number" id="exChunkN" value="${S.settings.chunkN}" min="1" step="10" style="width:70px"> ข้อความ</label></div>
+      <div class="muted small">ตัดชุดเฉพาะระหว่างข้อความ ไม่ตัดกลางไดอาล็อก (AI ส่วนใหญ่รับได้ราว 5,000-15,000 ตัวอักษรต่อครั้ง ถ้าคำตอบ AI ขาดท้าย ให้ลดขนาดชุดลง)</div>
       <div class="chunks" id="exChunks"></div>
     </div>
     <textarea class="preview" id="exPreview" readonly></textarea>
@@ -765,6 +790,8 @@ async function openExport(defScope) {
     const scope = $("input[name=scope]:checked", body).value;
     const fmt = $("input[name=fmt]:checked", body).value;
     S.settings.chunk = +$("#exChunk").value || 8000;
+    S.settings.chunkBy = $("input[name=chunkBy]:checked", body).value;
+    S.settings.chunkN = Math.max(1, +$("#exChunkN").value || 50);
     S.settings.prompt = $("#exPrompt").checked;
     S.settings.maskCodes = $("#exMask").checked;
     saveSettingsLocal();
@@ -772,7 +799,7 @@ async function openExport(defScope) {
     state.fmt = fmt;
     state.text = r.text;
     state.count = r.count;
-    state.chunks = fmt === "txt" ? splitChunks(r.text, S.settings.chunk) : [r.text];
+    state.chunks = fmt === "txt" ? splitChunks(r.text, S.settings.chunkBy === "count" ? 0 : S.settings.chunk, S.settings.chunkBy === "count" ? S.settings.chunkN : 0) : [r.text];
     const pre = fmt === "txt" && S.settings.prompt ? aiPrompt(S.settings.maskCodes) + glossPrompt(r.text) + "\n" : "";
     state.pre = pre;
     $("#exPreview").value = (pre + state.chunks[0]).slice(0, 200000);
@@ -784,11 +811,12 @@ async function openExport(defScope) {
     const b = ev.target.closest("button"); if (!b) return;
     const i = +b.dataset.i;
     await copyText(state.pre + state.chunks[i]);
+    S.lastCopied = chunkIds(state.chunks[i]);
     $("#exPreview").value = state.pre + state.chunks[i];
     b.classList.add("copied");
     toast(`คัดลอกชุด ${i + 1}/${state.chunks.length} แล้ว นำไปวางในแชท AI ได้เลย`, "ok");
   });
-  $("#exCopyAll").onclick = async () => { await copyText(state.pre + state.text); toast("คัดลอกแล้ว", "ok"); };
+  $("#exCopyAll").onclick = async () => { await copyText(state.pre + state.text); S.lastCopied = state.fmt === "txt" ? chunkIds(state.text) : null; toast("คัดลอกแล้ว", "ok"); };
   $("#exSave").onclick = async () => {
     const ext = state.fmt;
     const name = safeName(S.proj.title) + "_" + safeName(viewTitleShort()) + "." + ext;
@@ -804,14 +832,18 @@ async function openExport(defScope) {
   };
   await refresh();
 }
+function chunkIds(t) { return [...t.matchAll(/^<<<(\d+)(?:\|[^>\n]*)?>>>/gm)].map((m) => +m[1]); }
 function viewTitleShort() { const v = S.view; if (!v) return "all"; return v.type === "search" ? "search" : (S.groups[v.gid] || {}).name || "all"; }
-function splitChunks(text, size) {
-  const blocks = text.split(/\n(?=<<<\d+(?:\|[^>\n]*)?>>>)/);
+// แบ่งเป็นชุด ตัดเฉพาะก่อนหัวข้อ <<<เลข>>> เท่านั้น (ไม่ตัดกลางไดอาล็อก แม้ข้อความเดียวจะยาวเกินขนาดชุด)
+// size = จำกัดจำนวนตัวอักษร, count = จำกัดจำนวนข้อความ (0 = ไม่จำกัด)
+function splitChunks(text, size, count = 0) {
+  const blocks = text.replace(/\n+$/, "").split(/\n(?=<<<\d+(?:\|[^>\n]*)?>>>)/);
   const out = [];
-  let cur = "";
+  let cur = "", n = 0;
   for (const b of blocks) {
-    if (cur && cur.length + b.length > size) { out.push(cur.replace(/\n*$/, "\n")); cur = ""; }
+    if (cur && ((size && cur.length + 1 + b.length > size) || (count && n >= count))) { out.push(cur + "\n"); cur = ""; n = 0; }
     cur += (cur ? "\n" : "") + b;
+    n++;
   }
   if (cur.trim()) out.push(cur.replace(/\n*$/, "\n"));
   return out.length ? out : [""];
@@ -868,13 +900,23 @@ function afterImport(r) {
   closeModal();
   let msg = `นำเข้าคำแปลแล้ว ${r.count} รายการ`;
   if (r.found !== undefined && r.found !== r.count) msg += ` (พบ ${r.found}, ข้ามที่ว่าง/เหมือนต้นฉบับ ${r.found - r.count})`;
+  // เทียบกับชุดที่คัดลอกไปล่าสุด: คำตอบ AI ขาดท้ายหรือไม่
+  let missing = [];
+  if (r.ids && S.lastCopied && S.lastCopied.length) {
+    const got = new Set(r.ids);
+    if (S.lastCopied.some((id) => got.has(id))) missing = S.lastCopied.filter((id) => !got.has(id) && !(S.entries[id] && S.entries[id].tr));
+  }
+  if (r.cut_off || missing.length) {
+    msg += `\n⚠ คำตอบ AI ขาดท้าย` + (missing.length ? ` ยังไม่ได้ ${missing.length} ข้อความ (#${missing.slice(0, 5).join(", #")}${missing.length > 5 ? ", ..." : ""})` : "")
+      + ` เปิด Export (ติ๊ก "เฉพาะที่ยังไม่แปล") แล้วคัดลอกใหม่ หรือลดขนาดชุดลง`;
+  }
   if (r.code_lost && r.code_lost.length) {
     msg += `\n⚠ ${r.code_lost.length} รายการโค้ดเกมหาย/ถูกแก้ (เช่น \\N[1]) กดตัวกรอง "มีคำเตือน" เพื่อแก้`;
     S.filter = "warn";
     $$("#segFilter button").forEach((x) => x.classList.toggle("active", x.dataset.f === "warn"));
     renderList();
   }
-  toast(msg, r.count ? (r.code_lost && r.code_lost.length ? "err" : "ok") : "err", 10000);
+  toast(msg, r.count ? ((r.code_lost && r.code_lost.length) || r.cut_off || missing.length ? "err" : "ok") : "err", 12000);
 }
 function applyChanged(changed) {
   for (const [id, tr] of Object.entries(changed)) {

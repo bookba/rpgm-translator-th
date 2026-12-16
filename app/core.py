@@ -62,6 +62,12 @@ CODE_PH_RE = re.compile(r"(?:⟦|〚|\[\[)\s*(\d+)\s*(?:⟧|〛|\]\])")
 BSL = r"(?:\\+|＼|¥|￥)"
 
 
+def nothing_to_translate(text: str) -> bool:
+    """ข้อความที่มีแต่โค้ดเกม/ตัวเลข/เครื่องหมาย (เช่น \\N[1] หรือ ……！？) ไม่มีคำให้แปล ใช้ต้นฉบับได้เลย"""
+    rest = GAME_CODE_RE.sub("", text or "")
+    return bool((text or "").strip()) and not re.search(r"[^\W\d_]", rest)
+
+
 def mask_codes(text: str) -> str:
     """แทนโค้ดควบคุมด้วย ⟦1⟧ ⟦2⟧ ... (นับใหม่ทุกข้อความ) กัน AI แปล/แก้โค้ด"""
     n = 0
@@ -111,6 +117,7 @@ def restore_codes(orig: str, tr: str) -> tuple[str, list[str]]:
 
 
 HEADER_RE = re.compile(r"^\s*<<<\s*(\d+)\s*(?:\|[^>\n]*)?>>>[ \t]*(.*)$")
+PARTIAL_HEADER_RE = re.compile(r"^\s*<<<\s*\d*\s*(?:\|[^>\n]*)?>{0,2}\s*$")
 
 
 def sha1(s: str) -> str:
@@ -369,6 +376,7 @@ class Project:
         n = self.mark_already_thai()
         if n:
             self.already_thai = n
+        if n or getattr(self, "no_words", 0):
             self.save()
 
     def mark_already_thai(self) -> int:
@@ -380,6 +388,9 @@ class Project:
                 if not self.tr.get(e["key"]) and already_thai(e["text"]):
                     self.tr[e["key"]] = e["text"]
                     n += 1
+                elif not self.tr.get(e["key"]) and nothing_to_translate(e["text"]):
+                    self.tr[e["key"]] = e["text"]
+                    self.no_words = getattr(self, "no_words", 0) + 1
         return n
 
     def _has_any_backup(self) -> bool:
@@ -449,6 +460,7 @@ class Project:
             "groups": self.groups, "other_cats": OTHER_CATS, "errors": self.load_errors,
             "recovered": getattr(self, "recovered", 0),
             "already_thai": getattr(self, "already_thai", 0),
+            "no_words": getattr(self, "no_words", 0),
             "glossary": self.glossary,
             "fit": self.fit_cfg(), "fit_widths": fit.width_table(),
             "entries": [{"id": e["id"], "g": e["group"], "t": e["t"], "s": e.get("sub", ""), "l": e["label"],
@@ -543,6 +555,7 @@ class Project:
             if mask and text == e["text"]:
                 text = mask_codes(text)
             sp = e["speaker"].strip("[]").rsplit(" ", 1)[0] if speaker and e["speaker"] else ""
+            sp = re.sub(r"[<>|\n]", "", sp).strip()
             out.append(f"<<<{e['id']}|{sp}>>>" if sp else f"<<<{e['id']}>>>")
             out.append(text)
         return "\n".join(out) + "\n"
@@ -564,6 +577,7 @@ class Project:
             else:
                 fmt = "csv"
         pairs: dict[int, str] = {}
+        cut_off = False
         if fmt == "json":
             data = json.loads(content)
             if isinstance(data, dict):
@@ -584,6 +598,10 @@ class Project:
             buf: list[str] = []
             for line in content.split("\n"):
                 if line.strip().startswith("```"):
+                    continue
+                if PARTIAL_HEADER_RE.match(line) and not HEADER_RE.match(line):
+                    # หัวข้อ <<<เลข ที่ขาดกลางคัน (คำตอบ AI ถูกตัด) ห้ามติดไปกับคำแปลของข้อก่อน
+                    cut_off = True
                     continue
                 m = HEADER_RE.match(line)
                 if m:
@@ -615,7 +633,8 @@ class Project:
             changed[i] = tr
         self.set_tr(changed)
         self.save()
-        return {"count": len(changed), "found": len(pairs), "same": skipped_same,
+        return {"count": len(changed), "found": len(pairs), "same": skipped_same, "cut_off": cut_off,
+                "ids": sorted(pairs),
                 "code_lost": [i for i in code_lost if i in changed],
                 "changed": {str(k): v for k, v in changed.items()}}
 

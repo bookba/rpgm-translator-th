@@ -127,6 +127,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
   border-radius: 4px; padding: 0 3px; margin: 0 1px; white-space: nowrap; }
 .orig .copy { position: absolute; right: 4px; top: 4px; opacity: 0; }
 .orig:hover .copy { opacity: .9; }
+.orig .same { position: absolute; right: 4px; bottom: 4px; opacity: .55; font-size: 11px; padding: 1px 6px; }
+.orig:hover .same { opacity: .95; }
+.orig:has(.same) { padding-bottom: 24px; }
 .trcell { display: flex; flex-direction: column; gap: 3px; }
 .trcell textarea { width: 100%; resize: vertical; min-height: 34px; line-height: 1.55; overflow: hidden; }
 .trcell textarea.done { border-color: color-mix(in srgb, var(--ok) 55%, var(--line)); }
