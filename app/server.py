@@ -222,7 +222,7 @@ def job_translate(ids, engine="google", overwrite=False):
     # ชื่อตัวละครที่จำไว้ + ชื่อที่แปลในหมวดตัวละคร ใช้ให้ชื่อตรงกันทุกที่
     gloss = p.glossary_pairs()
     terms = p.terms()
-    hints = p.term_hints()
+    hints = p.term_hints(terms)
     # ข้อความที่มีแต่คำที่กำหนดคำแปลไว้ (เช่นช่องชื่อ) ใส่คำแปลให้เลย ไม่ต้องส่งเครื่องแปล
     filled = {}
     for e in ents:
@@ -764,6 +764,12 @@ class Handler(BaseHTTPRequestHandler):
             text = p.export_text(ents, fmt, bool(b.get("with_tr")), b.get("speaker", True),
                                  bool(b.get("mask_codes")))
             out = {"text": text, "count": len(ents)}
+            if fmt == "txt":
+                # ชนิดของคำที่ซ่อนเป็น ⟦Wn⟧ (สำหรับคำสั่งถึง AI) ไม่มีคำแปล
+                terms = p.terms()
+                used = set(terms.used_ph(text))
+                out["term_ph"] = sorted(used, key=lambda x: int(x[1:]))
+                out["term_hints"] = [[ph, n] for ph, n in p.term_hints(terms) if ph.strip("⟦⟧") in used]
             if b.get("save_path"):
                 with open(b["save_path"], "w", encoding="utf-8-sig" if fmt == "csv" else "utf-8", newline="") as f:
                     f.write(text)

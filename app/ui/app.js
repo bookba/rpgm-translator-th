@@ -880,9 +880,9 @@ async function openExport(defScope) {
     state.text = r.text;
     state.count = r.count;
     state.chunks = fmt === "txt" ? splitChunks(r.text, S.settings.chunkBy === "count" ? 0 : S.settings.chunk, S.settings.chunkBy === "count" ? S.settings.chunkN : 0) : [r.text];
-    // คำสั่งถึง AI ทำแยกต่อชุด (บอกเฉพาะคำ/ตัวละครที่อยู่ในชุดนั้น)
+    // คำสั่งถึง AI ทำแยกต่อชุด (บอกสรรพนามเฉพาะตัวละครที่อยู่ในชุดนั้น)
     const withPrompt = fmt === "txt" && S.settings.prompt;
-    state.preFor = (t) => withPrompt ? aiPrompt(S.settings.maskCodes) + extraPrompt(t) + "\n" : "";
+    state.preFor = (t) => withPrompt ? aiPrompt(S.settings.maskCodes) + extraPrompt(r, t) + "\n" : "";
     $("#exPreview").value = (state.preFor(state.chunks[0]) + state.chunks[0]).slice(0, 200000);
     $("#exInfo").textContent = `${r.count} ข้อความ · ${r.text.length.toLocaleString()} ตัวอักษร` + (state.chunks.length > 1 ? ` · ${state.chunks.length} ชุด` : "");
     $("#exChunks").innerHTML = state.chunks.length > 1 ? state.chunks.map((c, i) => `<button class="btn small" data-i="${i}">📋 ชุด ${i + 1}</button>`).join("") : "";
@@ -1322,7 +1322,7 @@ async function openCheck() {
     $("#chkActs", body).innerHTML = !cur.length ? "" : `
       ${k ? `<div class="muted small">${esc(k.tip)}</div>` : `<div class="muted small">⛔ = ควรแก้ก่อนใส่ลงเกม · ⚠ = น่าสงสัย ลองดูอีกที · กดหัวข้อด้านบนเพื่อดูทีละชนิด</div>`}
       <div class="btn-row">
-        ${nFix ? `<button class="btn primary" id="chkFix" title="ใส่โค้ดเกมกลับ (⟦1⟧ เป็น \\N[1], ＼N[1] เป็น \\N[1], โค้ดหัว/ท้ายประโยค), ลบ <<<12>>> และ \`\`\`, ถอด ⟦คำ⟧ ของสมุดคำ, ลบ \\ ที่ไม่ใช่โค้ด">🔧 ซ่อมอัตโนมัติ (${nFix})</button>` : ""}
+        ${nFix ? `<button class="btn primary" id="chkFix" title="ใส่โค้ดเกมกลับ (⟦1⟧ เป็น \\N[1], ＼N[1] เป็น \\N[1], โค้ดหัว/ท้ายประโยค), ลบ <<<12>>> และ \`\`\`, ใส่คำแปลแทน ⟦W1⟧ ของสมุดคำ, ลบ \\ ที่ไม่ใช่โค้ด">🔧 ซ่อมอัตโนมัติ (${nFix})</button>` : ""}
         <button class="btn" id="chkOpen" title="แสดงเฉพาะข้อความเหล่านี้ในรายการหลัก แก้เองได้เลย">📝 แก้เองในรายการ (${cur.length})</button>
         <button class="btn" id="chkRetr" title="ส่งข้อความเหล่านี้ไปแปลใหม่ (Google / AI / Claude) แปลทับของเดิม">🔁 แปลใหม่ (${cur.length})</button>
         <button class="btn" id="chkExport" title="Export ข้อความเหล่านี้ไปให้ AI แปลใหม่">⬇ Export</button>
@@ -1538,7 +1538,7 @@ function openHelp() {
     <li>บันทึกแล้วถ้ามีบทที่แปลไว้แล้ว กด 🔁 แปลใหม่ เฉพาะบทของตัวละครที่แก้ได้</li></ul>
     <h3>3.6 สมุดคำ 📖 (ชื่อ / คำที่ไม่อยากให้ AI แปล)</h3>
     <ul><li>กด <b>📖 สมุดคำ</b> ใส่คำต้นฉบับกับคำแปลที่ต้องการ เช่น <code>obama = โอบามา</code> หรือชื่อตัวละคร (มีรายชื่อที่โปรแกรมเดาจากเกมให้กดเพิ่มได้เลย)</li>
-    <li>คำเหล่านี้ <b>ไม่ถูกส่งให้ AI / Google แปล</b>: โปรแกรมเปลี่ยนเป็น ⟦คำแปลของคุณ⟧ ก่อนส่ง แล้วถอดวงเล็บออกให้เอง (ทั้งแปลอัตโนมัติ และ Export/Import กับแชท AI) · ช่องที่มีแต่คำนั้น (เช่นช่องชื่อ) ใส่คำแปลให้เลย</li>
+    <li>คำเหล่านี้ <b>ไม่ถูกส่งให้ AI / Google แปล</b>: โปรแกรมเปลี่ยนเป็นรหัส ⟦W1⟧ ⟦W2⟧ ก่อนส่ง (AI ไม่เห็นคำแปลของคุณ) แล้วใส่คำแปลของคุณกลับให้เอง (ทั้งแปลอัตโนมัติ และ Export/Import กับแชท AI) · ช่องที่มีแต่คำนั้น (เช่นช่องชื่อ) ใส่คำแปลให้เลย</li>
     <li>กดบันทึกแล้วใช้กับทั้งเกม: คำแปลเก่าของคำนั้นถูกเปลี่ยนเป็นคำใหม่ให้ทุกข้อความ · ข้อความที่แก้เองไม่ได้ จะมีปุ่ม 🔁 แปลใหม่เฉพาะข้อความเหล่านั้น</li>
     <li>ถ้าพิมพ์เองแล้วไม่ตรงกับสมุดคำ จะมีคำเตือนสีเหลือง (ใช้ตัวกรอง "มีคำเตือน" หาได้)</li></ul>
     <h3>4. ใส่คำแปลลงเกม</h3>
@@ -1600,18 +1600,17 @@ function setGlossary(items) {
   S.glossary = items;
   S.glossWarn = items.filter((g) => g[0] && g[1]).sort((a, b) => b[0].length - a[0].length).map((g) => [termRe(g[0]), g[1]]);
 }
-function extraPrompt(text) {
-  const g = glossPrompt(text);
+function extraPrompt(r, text) {
+  const g = glossPrompt(r);
   return g + voicePrompt(text, g ? 7 : 6);
 }
-function glossPrompt(text) {
-  const used = (S.glossary || []).filter((g) => g[1] && text.includes("⟦" + g[1] + "⟧"));
-  if (!used.length) return "";
-  // ไม่บอกว่าคำไหนแปลว่าอะไร บอกแค่ว่าเป็นคำนาม (+ชนิดของคำจากช่องหมายเหตุ)
-  const typed = used.filter((g) => g[2]);
-  return "6. คำภาษาไทยในวงเล็บ ⟦...⟧ คือคำนาม (ชื่อคน สิ่งของ สถานที่ ฯลฯ) ที่แปลไว้แล้ว ให้ใส่ไว้ในประโยคแปลทั้งก้อนพร้อมวงเล็บ ห้ามแก้คำข้างใน ห้ามลบ"
-    + " ใช้เป็นคำนามและวางคำขยายตามไวยากรณ์ไทย เช่น big ⟦สมชาย⟧ = ⟦สมชาย⟧ตัวใหญ่\n"
-    + (typed.length ? "   ชนิดของคำ: " + typed.map((g) => `⟦${g[1]}⟧ = ${g[2]}`).join(", ") + "\n" : "");
+function glossPrompt(r) {
+  // คำในสมุดคำถูกซ่อนเป็น ⟦W1⟧ ⟦W2⟧ ไม่บอก AI ว่าแปลว่าอะไร บอกแค่ว่าเป็นคำนาม (+ชนิดคำถ้าใส่ไว้)
+  if (!r.term_ph || !r.term_ph.length) return "";
+  const hints = r.term_hints || [];
+  return "6. เครื่องหมาย ⟦W1⟧ ⟦W2⟧ ... คือคำนาม (ชื่อคน สิ่งของ สถานที่ ฯลฯ) ที่แปลเอง ให้ใส่ไว้ในประโยคแปลทั้งก้อนพร้อมวงเล็บ ห้ามแปล ห้ามแก้ ห้ามลบ"
+    + " ใช้เป็นคำนามและวางคำขยายตามไวยากรณ์ไทย เช่น big ⟦W1⟧ = ⟦W1⟧ตัวใหญ่\n"
+    + (hints.length ? "   ชนิดของคำ: " + hints.map((h) => `${h[0]} = ${h[1]}`).join(", ") + "\n" : "");
 }
 async function openGlossary() {
   await flushSave();
