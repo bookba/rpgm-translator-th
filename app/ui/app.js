@@ -1404,8 +1404,11 @@ function setGlossary(items) {
 function glossPrompt(text) {
   const used = (S.glossary || []).filter((g) => g[1] && text.includes("⟦" + g[1] + "⟧"));
   if (!used.length) return "";
-  return "6. คำในวงเล็บ ⟦...⟧ ที่เป็นภาษาไทย เช่น ⟦" + used[0][1] + "⟧ คือคำที่ผู้ใช้แปลไว้แล้ว ให้ใส่ไว้ในประโยคแปลทั้งก้อนพร้อมวงเล็บ ห้ามแก้คำข้างใน ห้ามแปลใหม่ ห้ามลบ\n"
-    + used.map((g) => `   ⟦${g[1]}⟧ = ${g[0]}` + (g[2] ? ` (${g[2]})` : "")).join("\n") + "\n";
+  // ไม่บอกว่าคำไหนแปลว่าอะไร บอกแค่ว่าเป็นคำนาม (+ชนิดของคำจากช่องหมายเหตุ)
+  const typed = used.filter((g) => g[2]);
+  return "6. คำภาษาไทยในวงเล็บ ⟦...⟧ คือคำนาม (ชื่อคน สิ่งของ สถานที่ ฯลฯ) ที่แปลไว้แล้ว ให้ใส่ไว้ในประโยคแปลทั้งก้อนพร้อมวงเล็บ ห้ามแก้คำข้างใน ห้ามลบ"
+    + " ใช้เป็นคำนามและวางคำขยายตามไวยากรณ์ไทย เช่น big ⟦สมชาย⟧ = ⟦สมชาย⟧ตัวใหญ่\n"
+    + (typed.length ? "   ชนิดของคำ: " + typed.map((g) => `⟦${g[1]}⟧ = ${g[2]}`).join(", ") + "\n" : "");
 }
 async function openGlossary() {
   await flushSave();
@@ -1425,7 +1428,7 @@ async function openGlossary() {
       <div class="gl-col">
         <div class="gl-head"><b>คำที่กำหนดไว้</b> <span class="muted small" id="glCount"></span>
           <input id="glFilter" placeholder="ค้นหา..." spellcheck="false"></div>
-        <table class="gl"><thead><tr><th>ต้นฉบับ</th><th>คำแปลของคุณ</th><th>หมายเหตุ</th><th>ในเกม</th><th></th></tr></thead><tbody id="glBody"></tbody></table>
+        <table class="gl"><thead><tr><th>ต้นฉบับ</th><th>คำแปลของคุณ</th><th>ชนิดคำ (บอก AI)</th><th>ในเกม</th><th></th></tr></thead><tbody id="glBody"></tbody></table>
         <button class="btn small" id="glAdd">＋ เพิ่มคำ</button>
         <div id="glMiss" class="small" style="margin-top:8px"></div>
       </div>
@@ -1441,7 +1444,7 @@ async function openGlossary() {
     $("#glBody").innerHTML = items.map((g, i) => (q && !g.join(" ").toLowerCase().includes(q)) ? "" : `<tr data-i="${i}">
       <td><input class="gl-o" value="${esc(g[0])}" spellcheck="false"></td>
       <td><input class="gl-t" value="${esc(g[1])}" placeholder="ชื่อภาษาไทย" spellcheck="false"></td>
-      <td><input class="gl-n" value="${esc(g[2] || "")}" placeholder="เช่น นางเอก, พูดลงท้ายค่ะ" spellcheck="false"></td>
+      <td><input class="gl-n" value="${esc(g[2] || "")}" placeholder="บอก AI ว่าคืออะไร เช่น ชื่อคน ผู้หญิง" spellcheck="false"></td>
       <td class="small" style="white-space:nowrap">${glStat(g)}</td>
       <td><button class="btn small icon gl-del" title="ลบ">✕</button></td></tr>`).join("") ||
       `<tr><td colspan="5" class="muted small" style="padding:10px">ยังไม่มีคำ กด ＋ จากรายการขวา หรือ ＋ เพิ่มคำ</td></tr>`;

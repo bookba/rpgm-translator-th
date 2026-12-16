@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 IS_WIN = os.name == "nt"
 
 STATE = {
@@ -222,6 +222,7 @@ def job_translate(ids, engine="google", overwrite=False):
     # ชื่อตัวละครที่จำไว้ + ชื่อที่แปลในหมวดตัวละคร ใช้ให้ชื่อตรงกันทุกที่
     gloss = p.glossary_pairs()
     terms = p.terms()
+    hints = p.term_hints()
     # ข้อความที่มีแต่คำที่กำหนดคำแปลไว้ (เช่นช่องชื่อ) ใส่คำแปลให้เลย ไม่ต้องส่งเครื่องแปล
     filled = {}
     for e in ents:
@@ -307,7 +308,7 @@ def job_translate(ids, engine="google", overwrite=False):
         sendb = [dict(e, text=terms.mask(e["text"])) for e in batch] if terms else batch
         while True:
             try:
-                out, u = mt.claude_batch(client, model, sendb, sn, gloss, ccfg)
+                out, u = mt.claude_batch(client, model, sendb, sn, hints, ccfg)
                 usage["in"] += u["in"]
                 usage["out"] += u["out"]
                 break
@@ -356,7 +357,7 @@ def job_translate(ids, engine="google", overwrite=False):
         items = [{"text": terms.mask(e["text"]),
                   "who": e["speaker"].strip("[]").rsplit(" ", 1)[0] if e.get("speaker") else ""} for e in batch]
         try:
-            out = fo.translate(items, gloss, llm_ctx.get(sn), cfg.get("claude_note", ""), "auto",
+            out = fo.translate(items, hints, llm_ctx.get(sn), cfg.get("claude_note", ""), "auto",
                                cancelled=lambda: JOB["cancel"])
         except llm.Fatal as ex:
             if fb_google:

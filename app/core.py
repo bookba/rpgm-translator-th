@@ -594,6 +594,14 @@ class Project:
     def terms(self) -> Terms:
         return Terms(self.glossary_pairs())
 
+    def term_hints(self) -> list[tuple[str, str]]:
+        """[(⟦คำไทย⟧, หมายเหตุ/ชนิดของคำ)] ส่งให้ AI รู้ว่าคำในวงเล็บเป็นอะไร (ไม่บอกคำต้นฉบับ)"""
+        out = {}
+        for o, t, n in self.glossary:
+            if t and n:
+                out.setdefault("⟦" + t + "⟧", n)
+        return list(out.items())
+
     def enforce_terms(self, old: dict | None = None, ids=None) -> tuple[dict, list[int]]:
         """ใช้คำที่กำหนดไว้กับคำแปลที่มีอยู่ทั้งเกม: เติมข้อความที่มีแต่คำนั้น, แก้คำแปลเก่าเป็นคำใหม่,
         คำต้นฉบับที่ค้างอยู่ในคำแปล -> คำไทย  คืน (การเปลี่ยนแปลง {id: คำแปล}, id ที่ยังไม่ตรงต้องแปลใหม่)"""
