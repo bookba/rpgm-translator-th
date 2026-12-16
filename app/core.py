@@ -104,7 +104,15 @@ class Terms:
     """คำที่กำหนดคำแปลเอง: หาในต้นฉบับ, ซ่อนก่อนส่งให้เครื่องแปล, บังคับคำแปลให้ตรง"""
 
     def __init__(self, pairs):
-        self.pairs = sorted([(o, t) for o, t in pairs if o and t], key=lambda x: -len(x[0]))
+        pairs = [(o, t) for o, t in pairs if o and t]
+        # รหัสแทนคำ ⟦W1⟧ ⟦W2⟧ ... ตามลำดับในสมุดคำ (คำแปลเดียวกัน = รหัสเดียวกัน)
+        # AI เห็นแค่รหัส ไม่เห็นว่าคำนั้นแปลว่าอะไร
+        self.ph: dict[str, str] = {}
+        for _, t in pairs:
+            if t not in self.ph:
+                self.ph[t] = f"W{len(self.ph) + 1}"
+        self.by_ph = {v: k for k, v in self.ph.items()}
+        self.pairs = sorted(pairs, key=lambda x: -len(x[0]))
         self.th = {self._k(o): t for o, t in self.pairs}
         self.th_set = {t for _, t in self.pairs}
         self.re = re.compile("|".join(_term_pat(o) for o, _ in self.pairs)) if self.pairs else None
@@ -128,10 +136,14 @@ class Terms:
         return list(out.items())
 
     def mask(self, text: str) -> str:
-        """オバマが来た -> ⟦โอบามา⟧が来た (AI เห็นความหมาย แต่ต้องคงไว้ทั้งก้อน)"""
+        """オバマが来た -> ⟦W1⟧が来た (AI ไม่เห็นคำแปล ต้องคงรหัสไว้ทั้งก้อน)"""
         if not self.re or not text:
             return text
-        return self.re.sub(lambda m: "⟦" + self.th[self._k(m.group(0))] + "⟧", text)
+        return self.re.sub(lambda m: "⟦" + self.ph[self.th[self._k(m.group(0))]] + "⟧", text)
+
+    def used_ph(self, text: str) -> list[str]:
+        """รหัส ⟦Wn⟧ ที่อยู่ในข้อความที่ซ่อนคำแล้ว"""
+        return [p for p in dict.fromkeys(re.findall(r"⟦(W\d+)⟧", text or "")) if p in self.by_ph]
 
     def fill(self, text: str) -> str | None:
         """ข้อความที่มีแต่คำที่กำหนดไว้ (+โค้ด/เครื่องหมาย) แปลได้เลยไม่ต้องส่งเครื่องแปล"""
@@ -150,6 +162,8 @@ class Terms:
 
         def unbr(m):
             s = m.group(1).strip()
+            if s.upper() in self.by_ph:
+                return self.by_ph[s.upper()]
             if s in self.th_set:
                 return s
             if self._k(s) in self.th:
@@ -163,6 +177,11 @@ class Terms:
             ot = (old or {}).get(o)
             if ot and ot != t and ot in tr:
                 tr = tr.replace(ot, t)
+                continue
+            # AI ทิ้งวงเล็บ เหลือแค่ W1
+            bare = re.compile(r"(?<![A-Za-z0-9])" + self.ph[t] + r"(?![0-9])", re.I)
+            if bare.search(tr):
+                tr = bare.sub(lambda _m: t, tr)
                 continue
             # คำต้นฉบับ (หรือคำอื่นในสมุดที่แปลเหมือนกัน เช่น オバマ/Obama) ค้างอยู่ในคำแปล -> คำไทย
             hit = False
@@ -242,7 +261,7 @@ def _edge_codes(orig: str) -> tuple[list[str], list[str]]:
 def auto_fix(orig: str, tr: str, terms: "Terms | None" = None, kind: str = "msg") -> tuple[str, list[str]]:
     """ซ่อมคำแปลเท่าที่ทำได้โดยไม่ต้องแปลใหม่ คืน (คำแปลใหม่, โค้ดที่ยังหาย)
     1) ⟦n⟧ -> โค้ดเกม, โค้ดที่ AI ทำเพี้ยน (＼N[1], N[1], \\N［1］) -> ของเดิม
-    2) ⟦คำในสมุดคำ⟧ -> คำไทย  3) ลบบรรทัดขยะ <<<12>>> / ```
+    2) ⟦W1⟧ (คำในสมุดคำ) -> คำไทย  3) ลบบรรทัดขยะ <<<12>>> / ```
     4) โค้ดที่หายซึ่งในต้นฉบับอยู่หัว/ท้ายข้อความ -> ใส่กลับหัว/ท้าย  5) ลบ \\ ที่ไม่ใช่โค้ด"""
     if not tr:
         return tr, []
@@ -676,14 +695,17 @@ class Project:
         return sorted(out.items(), key=lambda x: -len(x[0]))
 
     def terms(self) -> Terms:
-        return Terms(self.glossary_pairs())
+        # ลำดับตามสมุดคำ ให้รหัส ⟦W1⟧ ⟦W2⟧ คงที่ (ตอน Export กับ Import ตรงกัน)
+        order = {g[0]: i for i, g in enumerate(self.glossary)}
+        return Terms(sorted(self.glossary_pairs(), key=lambda x: order.get(x[0], 10 ** 6)))
 
-    def term_hints(self) -> list[tuple[str, str]]:
-        """[(⟦คำไทย⟧, หมายเหตุ/ชนิดของคำ)] ส่งให้ AI รู้ว่าคำในวงเล็บเป็นอะไร (ไม่บอกคำต้นฉบับ)"""
+    def term_hints(self, terms: Terms | None = None) -> list[tuple[str, str]]:
+        """[(⟦Wn⟧, ชนิดของคำ)] ส่งให้ AI รู้ว่ารหัสนั้นเป็นคำแบบไหน (ไม่บอกคำต้นฉบับหรือคำแปล)"""
+        terms = terms or self.terms()
         out = {}
         for o, t, n in self.glossary:
-            if t and n:
-                out.setdefault("⟦" + t + "⟧", n)
+            if t and n and t in terms.ph:
+                out.setdefault("⟦" + terms.ph[t] + "⟧", n)
         return list(out.items())
 
     def enforce_terms(self, old: dict | None = None, ids=None) -> tuple[dict, list[int]]:
@@ -787,7 +809,7 @@ class Project:
         for e in ents:
             text = self.tr.get(e["key"]) if with_tr and self.tr.get(e["key"]) else e["text"]
             if text == e["text"]:
-                # คำที่กำหนดคำแปลเอง -> ⟦คำไทย⟧ ให้ AI คงไว้ (Import ถอดวงเล็บให้เอง)
+                # คำที่กำหนดคำแปลเอง -> ⟦W1⟧ ให้ AI คงไว้ (Import ถอดวงเล็บให้เอง)
                 text = terms.mask(text)
                 if mask:
                     text = mask_codes(text)
