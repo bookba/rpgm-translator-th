@@ -103,6 +103,7 @@ Rules:
 - Keep line breaks: dialogue boxes show about {max_lines} lines of roughly {line_max} characters. Insert \\n line breaks so no line is much longer than that (Thai has no spaces, so break between words/phrases).
 - Use the speaker and scene for tone and pronouns (ผม/ฉัน/ข้า, ครับ/ค่ะ, etc.) consistently per character.
 - Names: use the glossary below when a name appears. Keep the same translation everywhere.
+- Text in ⟦...⟧ (e.g. ⟦โอบามา⟧) is a term the translator already translated into Thai. Keep it exactly as is, brackets included, placed naturally in the Thai sentence. Never change, translate or drop it.
 - Short UI terms (menus, items, skills, stats) should be short and game-like.
 - If an item is only symbols/numbers/codes, return it unchanged.
 {extra}

@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.5.3"
+VERSION = "1.6.0"
 IS_WIN = os.name == "nt"
 
 STATE = {
@@ -221,6 +221,19 @@ def job_translate(ids, engine="google", overwrite=False):
     ents = [e for e in ents if translate.needs_translation(e["text"])]
     # ชื่อตัวละครที่จำไว้ + ชื่อที่แปลในหมวดตัวละคร ใช้ให้ชื่อตรงกันทุกที่
     gloss = p.glossary_pairs()
+    terms = p.terms()
+    # ข้อความที่มีแต่คำที่กำหนดคำแปลไว้ (เช่นช่องชื่อ) ใส่คำแปลให้เลย ไม่ต้องส่งเครื่องแปล
+    filled = {}
+    for e in ents:
+        f = terms.fill(e["text"])
+        if f is not None:
+            filled[e["id"]] = f
+    if filled:
+        p.set_tr(filled)
+        p.save()
+        with JOB_LOCK:
+            JOB["changes"].extend([k, v] for k, v in filled.items())
+        ents = [e for e in ents if e["id"] not in filled]
     # แบ่งเป็นฉาก (กลุ่ม + event/หมวดย่อย) ตามลำดับเกม
     scenes: list[tuple[str, list]] = []
     for e in ents:
@@ -244,7 +257,9 @@ def job_translate(ids, engine="google", overwrite=False):
     with JOB_LOCK:
         JOB["active"] = eng_name
     job_log(f"แปลด้วย {eng_name}: {len(ents)} ข้อความ ใน {len(scenes)} ฉาก"
-            + (f" (ใช้ชื่อจากสมุดชื่อตัวละคร {len(gloss)} ชื่อ)" if gloss else ""))
+            + (f" (ล็อกคำตามสมุดคำ 📖 {len(gloss)} คำ)" if gloss else ""))
+    if filled:
+        job_log(f"ใส่คำแปลจากสมุดคำ 📖 ให้เลย {len(filled)} ข้อความ (มีแต่คำที่กำหนดไว้)")
     if fo and (len(fo.cfgs) > 1 or fb_google):
         job_log("ลำดับ API (สลับเองเมื่อโควตาหมด): " + " → ".join(llm.label(c) for c in fo.cfgs)
                 + (" → Google" if fb_google else ""))
@@ -263,6 +278,20 @@ def job_translate(ids, engine="google", overwrite=False):
                            "count": len(batch), "reason": reason})
         job_log(f"  ✗ {sn}: {len(batch)} ข้อความ แปลไม่ได้ — {reason}")
 
+    def enforce(batch, changes, eng_label):
+        """บังคับคำที่กำหนดคำแปลเอง ถ้ายังไม่ตรงแจ้งไว้ในรายการปัญหา"""
+        bad = []
+        for e in batch:
+            if e["id"] in changes:
+                changes[e["id"]], miss = terms.fix(e["text"], changes[e["id"]])
+                if miss:
+                    bad.append(e)
+        return bad
+
+    def term_issue(sn, bad, eng_label):
+        if bad:
+            issue(sn, bad, f"{eng_label} ไม่ได้ใช้คำที่คุณกำหนดไว้ในสมุดคำ 📖 (ตรวจด้วยตัวกรอง 'มีคำเตือน')")
+
     def save(changes):
         p.set_tr(changes)
         p.save()
@@ -275,9 +304,10 @@ def job_translate(ids, engine="google", overwrite=False):
             e["kind"] = {"msg": "dialogue", "choice": "choice", "script": "script string", "field": "database/UI",
                          "param": "name", "js": "plugin string"}.get(e["t"], "")
         tries = 0
+        sendb = [dict(e, text=terms.mask(e["text"])) for e in batch] if terms else batch
         while True:
             try:
-                out, u = mt.claude_batch(client, model, batch, sn, gloss, ccfg)
+                out, u = mt.claude_batch(client, model, sendb, sn, gloss, ccfg)
                 usage["in"] += u["in"]
                 usage["out"] += u["out"]
                 break
@@ -305,8 +335,10 @@ def job_translate(ids, engine="google", overwrite=False):
         for e in batch:
             if e["id"] in out and out[e["id"]].strip():
                 got[e["id"]] = out[e["id"]].replace("\r\n", "\n")
+        tbad = enforce(batch, got, "Claude")
         if got:
             save(got)
+        term_issue(sn, tbad, "Claude")
         if lost and depth < 5:
             # ลองส่งเฉพาะข้อความที่หายไปอีกรอบ
             run_claude(sn, lost, 5)
@@ -321,7 +353,7 @@ def job_translate(ids, engine="google", overwrite=False):
     llm_ctx = {}
 
     def run_llm(sn, batch):
-        items = [{"text": e["text"],
+        items = [{"text": terms.mask(e["text"]),
                   "who": e["speaker"].strip("[]").rsplit(" ", 1)[0] if e.get("speaker") else ""} for e in batch]
         try:
             out = fo.translate(items, gloss, llm_ctx.get(sn), cfg.get("claude_note", ""), "auto",
@@ -341,10 +373,12 @@ def job_translate(ids, engine="google", overwrite=False):
                 continue
             tr = tr.replace("\r\n", "\n")
             changes[e["id"]] = tr
+        tbad = enforce(batch, changes, "AI")
         if changes:
             save(changes)
-            llm_ctx.setdefault(sn, []).extend((e["text"], changes[e["id"]]) for e in batch if e["id"] in changes)
+            llm_ctx.setdefault(sn, []).extend((terms.mask(e["text"]), changes[e["id"]]) for e in batch if e["id"] in changes)
             llm_ctx[sn] = llm_ctx[sn][-6:]
+        term_issue(sn, tbad, fo.res["name"])
         if lost and not JOB["cancel"]:
             issue(sn, lost, f"{fo.res['name']} แปลข้อความเหล่านี้ไม่ได้")
         bad = [e for e in batch if e["id"] in changes and mt.missing_codes(e["text"], changes[e["id"]])]
@@ -379,8 +413,10 @@ def job_translate(ids, engine="google", overwrite=False):
             if tr.strip():
                 changes[e["id"]] = tr
         lost = [e for e in batch if e["id"] not in changes]
+        tbad = enforce(batch, changes, "Google")
         if changes:
             save(changes)
+        term_issue(sn, tbad, "Google")
         if lost:
             issue(sn, lost, "Google ส่งคำแปลว่างกลับมา")
         JOB["progress"][0] += len(batch)
@@ -762,6 +798,7 @@ class Handler(BaseHTTPRequestHandler):
                         seen.add(o)
                         items.append([o, t, n])
                 with p.lock:
+                    old = {g[0]: g[1] for g in p.glossary if g[1]}
                     p.glossary = items
                     # ชื่อในหมวดตัวละครให้ตรงกับสมุดชื่อด้วย
                     changes = {}
@@ -771,9 +808,21 @@ class Handler(BaseHTTPRequestHandler):
                                 and e["text"] in gmap and p.tr.get(e["key"]) != gmap[e["text"]]:
                             changes[e["id"]] = gmap[e["text"]]
                     p.set_tr(changes)
+                    # ใช้คำที่กำหนดไว้กับคำแปลที่มีอยู่แล้วทั้งเกม (คำแปลเก่าของคำนั้น -> คำใหม่)
+                    ch2, miss = p.enforce_terms(old)
+                    p.set_tr(ch2)
+                    changes.update(ch2)
                     p.save()
-                return {"glossary": p.glossary, "changed": {str(k): v for k, v in changes.items()}}
-            return {"glossary": p.glossary, "candidates": p.glossary_candidates()}
+                return {"glossary": p.glossary, "changed": {str(k): v for k, v in changes.items()},
+                        "fixed": len(ch2), "miss": miss, "stats": p.term_stats()}
+            if b.get("enforce"):
+                with p.lock:
+                    ch2, miss = p.enforce_terms()
+                    p.set_tr(ch2)
+                    p.save()
+                return {"glossary": p.glossary, "changed": {str(k): v for k, v in ch2.items()},
+                        "fixed": len(ch2), "miss": miss, "stats": p.term_stats()}
+            return {"glossary": p.glossary, "candidates": p.glossary_candidates(), "stats": p.term_stats()}
         if path == "/api/translate_one":
             import mt
             import translate
@@ -789,6 +838,7 @@ class Handler(BaseHTTPRequestHandler):
             tr = out.get(i, "")
             if not tr.strip():
                 raise ValueError("Google ส่งคำแปลว่างกลับมา")
+            tr, _m = p.terms().fix(e["text"], tr)
             return {"id": i, "tr": tr}
         if path == "/api/mt_settings":
             import mt
