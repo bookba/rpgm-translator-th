@@ -102,13 +102,10 @@ Rules:
 - Keep RPG Maker control codes exactly as they are and in the same place, e.g. \\C[2] \\N[1] \\V[3] \\I[5] \\G \\{ \\} \\! \\. \\| \\> \\< %1 and <tags>. Do not translate or alter them.
 - Keep line breaks: dialogue boxes show about {max_lines} lines of roughly {line_max} characters. Insert \\n line breaks so no line is much longer than that (Thai has no spaces, so break between words/phrases).
 - Use the speaker and scene for tone and pronouns (ผม/ฉัน/ข้า, ครับ/ค่ะ, etc.) consistently per character.
-- Names: use the glossary below when a name appears. Keep the same translation everywhere.
-- Text in ⟦...⟧ (e.g. ⟦โอบามา⟧) is a term the translator already translated into Thai. Keep it exactly as is, brackets included, placed naturally in the Thai sentence. Never change, translate or drop it.
+- Text in ⟦...⟧ is a term the translator already translated into Thai. Keep it exactly as is, brackets included, placed naturally in the Thai sentence. Never change, translate or drop it.
 - Short UI terms (menus, items, skills, stats) should be short and game-like.
 - If an item is only symbols/numbers/codes, return it unchanged.
-{extra}
-Glossary (original = Thai):
-{glossary}"""
+{extra}"""
 
 
 def claude_client(api_key: str):
@@ -125,10 +122,9 @@ def claude_batch(client, model: str, batch, scene: str, glossary, cfg) -> tuple[
     import anthropic
     items = [{"id": e["id"], "speaker": e.get("speaker_name") or "", "kind": e.get("kind") or "", "text": e["text"]}
              for e in batch]
-    gl = "\n".join(f"{a} = {b}" for a, b in glossary[:300]) or "(none yet)"
     extra = ("Extra instructions from the translator:\n" + cfg["note"].strip() + "\n") if cfg.get("note", "").strip() else ""
     system = (SYSTEM.replace("{max_lines}", str(cfg.get("max_lines", 4))).replace("{line_max}", str(cfg.get("line_max", 40)))
-              .replace("{extra}", extra).replace("{glossary}", gl))
+              .replace("{extra}", extra))
     user = f"Scene: {scene}\n\nItems (JSON):\n" + json.dumps(items, ensure_ascii=False, indent=0)
     kw = dict(
         model=model, max_tokens=32000,

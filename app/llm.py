@@ -142,12 +142,12 @@ SYSTEM = """คุณคือนักแปลเกมมืออาชี�
 กฎ:
 - แปลทุกบรรทัดใน "lines" ตามลำดับ ตอบกลับเป็น JSON {"t": [...]} ที่มีจำนวนสตริงเท่ากับจำนวนบรรทัดพอดี ห้ามรวม ห้ามแยก ห้ามข้าม
 - เครื่องหมาย ⟦0⟧ ⟦1⟧ ... คือโค้ดของเกม ต้องคงไว้ทุกตัว ในตำแหน่งที่เหมาะสม ห้ามแปลหรือลบ
-- คำในวงเล็บ ⟦...⟧ ที่เป็นภาษาไทย เช่น ⟦โอบามา⟧ คือคำที่ผู้ใช้แปลไว้แล้ว ให้ใส่ไว้ในประโยคทั้งก้อนพร้อมวงเล็บ ห้ามแก้คำข้างใน ห้ามแปลซ้ำ ห้ามลบ
+- คำในวงเล็บ ⟦...⟧ ที่เป็นภาษาไทย คือคำที่ผู้ใช้แปลไว้แล้ว ให้ใส่ไว้ในประโยคทั้งก้อนพร้อมวงเล็บ ห้ามแก้คำข้างใน ห้ามแปลซ้ำ ห้ามลบ
 - คงการขึ้นบรรทัด (\\n) ไว้ใกล้เคียงต้นฉบับ
 - ใช้ผู้พูด (who) และบรรทัดก่อนหน้า (context) เพื่อเลือกสรรพนาม/คำลงท้าย (ผม/ฉัน/ข้า, ครับ/ค่ะ) ให้ตรงกับตัวละครอย่างสม่ำเสมอ
 - ข้อความเมนู ไอเท็ม สกิล ให้สั้นกระชับแบบเกม
 - ถ้าบรรทัดเป็นแค่สัญลักษณ์/ตัวเลข ให้ตอบเหมือนเดิม
-- ตอบเฉพาะ JSON ไม่ต้องอธิบาย{extra}{glossary}"""
+- ตอบเฉพาะ JSON ไม่ต้องอธิบาย{extra}"""
 
 
 def _parse(content: str, n: int) -> list[str]:
@@ -228,10 +228,8 @@ def translate_lines(cfg: dict, items: list[dict], glossary=None, context=None, n
             d["who"] = it["who"]
         lines.append(d)
         codes_per.append(codes)
-    alltext = "\n".join(it["text"] for it in items)
-    gl = [(o, t) for o, t in (glossary or []) if o and t and o in alltext]
-    system = SYSTEM.replace("{extra}", ("\n- " + note.strip()) if note.strip() else "").replace(
-        "{glossary}", ("\nชื่อ/คำเฉพาะ ให้แปลตามนี้เสมอ:\n" + "\n".join(f"{o} = {t}" for o, t in gl)) if gl else "")
+    # คำในสมุดคำถูกล็อกเป็น ⟦คำไทย⟧ / แยกออกก่อนส่งแล้ว ไม่ต้องบอกรายการคำให้ AI
+    system = SYSTEM.replace("{extra}", ("\n- " + note.strip()) if note.strip() else "")
     payload = {"lines": lines}
     if src_lang and src_lang != "auto":
         payload["source_language"] = src_lang

@@ -1404,8 +1404,8 @@ function setGlossary(items) {
 function glossPrompt(text) {
   const used = (S.glossary || []).filter((g) => g[1] && text.includes("⟦" + g[1] + "⟧"));
   if (!used.length) return "";
-  return "6. คำในวงเล็บ ⟦...⟧ ที่เป็นภาษาไทย เช่น ⟦" + used[0][1] + "⟧ คือคำที่ผู้ใช้แปลไว้แล้ว ให้ใส่ไว้ในประโยคแปลทั้งก้อนพร้อมวงเล็บ ห้ามแก้คำข้างใน ห้ามแปลใหม่ ห้ามลบ\n"
-    + used.map((g) => `   ⟦${g[1]}⟧ = ${g[0]}` + (g[2] ? ` (${g[2]})` : "")).join("\n") + "\n";
+  // ไม่บอกว่าคำไหนแปลว่าอะไร แค่ให้คงคำในวงเล็บไว้
+  return "6. คำภาษาไทยในวงเล็บ ⟦...⟧ ให้ใส่ไว้ในประโยคแปลทั้งก้อนพร้อมวงเล็บ ห้ามแก้คำข้างใน ห้ามลบ\n";
 }
 async function openGlossary() {
   await flushSave();
