@@ -163,6 +163,9 @@ async function loadProject() {
   S.proj = p;
   S.entries = p.entries;
   setGlossary(p.glossary || []);
+  S.voices = p.voices || {};
+  S.voiceIds = null;
+  S.faceUrl = {};
   S.checkOk = new Set(p.check_ok || []);
   S.fit = p.fit; S.fitW = p.fit_widths || {};
   S.byGroup = {};
@@ -819,6 +822,7 @@ function scopeOptions(def = "view") {
     ["all", `ทั้งเกม (${S.entries.length})`],
     ...(S.checkIds && S.checkIds.length ? [["check", `ข้อความที่ 🩺 ตรวจพบปัญหา (${S.checkIds.length})`]] : []),
     ...(S.glossMiss && S.glossMiss.length ? [["gloss", `ข้อความที่ยังไม่ได้ใช้คำในสมุดคำ 📖 (${S.glossMiss.length})`]] : []),
+    ...(S.voiceIds && S.voiceIds.length ? [["voice", `บทของตัวละครที่เพิ่งตั้งสรรพนาม 🗣 (${S.voiceIds.length})`]] : []),
   ];
   return opts.map(([k, t]) => `<label><input type="radio" name="scope" value="${k}" ${k === def ? "checked" : ""}> ${esc(t)}</label>`).join("");
 }
@@ -827,6 +831,7 @@ function scopeIds(scope) {
   if (scope === "checked") return checkedIds();
   if (scope === "gloss") return [...(S.glossMiss || [])];
   if (scope === "check") return [...(S.checkIds || [])];
+  if (scope === "voice") return [...(S.voiceIds || [])];
   if (scope === "view") list = currentEntries();
   else if (scope === "group") list = S.byGroup[S.view.gid];
   else if (scope === "dialog") list = S.entries.filter((e) => S.groups[e.g].kind !== "other");
@@ -842,7 +847,7 @@ async function openExport(defScope) {
   const body = modal("Export ข้อความ (นำไปให้ AI แปล)", `
     <div class="field"><label class="h">ข้อความที่จะส่งออก</label><div class="opts" style="flex-direction:column">${scopeOptions(defScope || "view")}</div></div>
     <div class="field opts">
-      <label><input type="checkbox" id="exTodo" ${defScope === "check" || defScope === "gloss" ? "" : "checked"}> เฉพาะที่ยังไม่แปล</label>
+      <label><input type="checkbox" id="exTodo" ${["check", "gloss", "voice"].includes(defScope) ? "" : "checked"}> เฉพาะที่ยังไม่แปล</label>
       <label><input type="checkbox" id="exPrompt" ${S.settings.prompt ? "checked" : ""}> ใส่คำสั่งสำหรับ AI ไว้ด้านบน</label>
       <label title="เช่น \\N[1] \\C[2] จะกลายเป็น ⟦1⟧ ⟦2⟧ ตอน Import โปรแกรมจะใส่โค้ดจริงกลับให้เอง"><input type="checkbox" id="exMask" ${S.settings.maskCodes ? "checked" : ""}> แทนโค้ดเกมด้วย ⟦1⟧ ⟦2⟧ (กัน AI แปล/แก้โค้ด)</label>
     </div>
@@ -875,9 +880,10 @@ async function openExport(defScope) {
     state.text = r.text;
     state.count = r.count;
     state.chunks = fmt === "txt" ? splitChunks(r.text, S.settings.chunkBy === "count" ? 0 : S.settings.chunk, S.settings.chunkBy === "count" ? S.settings.chunkN : 0) : [r.text];
-    const pre = fmt === "txt" && S.settings.prompt ? aiPrompt(S.settings.maskCodes) + glossPrompt(r.text) + "\n" : "";
-    state.pre = pre;
-    $("#exPreview").value = (pre + state.chunks[0]).slice(0, 200000);
+    // คำสั่งถึง AI ทำแยกต่อชุด (บอกเฉพาะคำ/ตัวละครที่อยู่ในชุดนั้น)
+    const withPrompt = fmt === "txt" && S.settings.prompt;
+    state.preFor = (t) => withPrompt ? aiPrompt(S.settings.maskCodes) + extraPrompt(t) + "\n" : "";
+    $("#exPreview").value = (state.preFor(state.chunks[0]) + state.chunks[0]).slice(0, 200000);
     $("#exInfo").textContent = `${r.count} ข้อความ · ${r.text.length.toLocaleString()} ตัวอักษร` + (state.chunks.length > 1 ? ` · ${state.chunks.length} ชุด` : "");
     $("#exChunks").innerHTML = state.chunks.length > 1 ? state.chunks.map((c, i) => `<button class="btn small" data-i="${i}">📋 ชุด ${i + 1}</button>`).join("") : "";
   };
@@ -885,13 +891,13 @@ async function openExport(defScope) {
   $("#exChunks").addEventListener("click", async (ev) => {
     const b = ev.target.closest("button"); if (!b) return;
     const i = +b.dataset.i;
-    await copyText(state.pre + state.chunks[i]);
+    await copyText(state.preFor(state.chunks[i]) + state.chunks[i]);
     S.lastCopied = chunkIds(state.chunks[i]);
-    $("#exPreview").value = state.pre + state.chunks[i];
+    $("#exPreview").value = state.preFor(state.chunks[i]) + state.chunks[i];
     b.classList.add("copied");
     toast(`คัดลอกชุด ${i + 1}/${state.chunks.length} แล้ว นำไปวางในแชท AI ได้เลย`, "ok");
   });
-  $("#exCopyAll").onclick = async () => { await copyText(state.pre + state.text); S.lastCopied = state.fmt === "txt" ? chunkIds(state.text) : null; toast("คัดลอกแล้ว", "ok"); };
+  $("#exCopyAll").onclick = async () => { await copyText(state.preFor(state.text) + state.text); S.lastCopied = state.fmt === "txt" ? chunkIds(state.text) : null; toast("คัดลอกแล้ว", "ok"); };
   $("#exSave").onclick = async () => {
     const ext = state.fmt;
     const name = safeName(S.proj.title) + "_" + safeName(viewTitleShort()) + "." + ext;
@@ -1070,7 +1076,7 @@ async function openTranslate(defScope) {
     </div>
     <div class="field"><label class="h">ข้อความที่จะแปล</label><div class="opts" style="flex-direction:column">${scopeOptions(def)}</div>
       <div class="muted small">💡 ติ๊กช่องหน้าชื่อฉาก/หมวดในแถบซ้ายเพื่อเลือกหลายฉาก</div></div>
-    <div class="field opts"><label><input type="checkbox" id="gOver" ${def === "gloss" || def === "check" ? "checked" : ""}> แปลทับข้อความที่แปลไว้แล้ว</label></div>
+    <div class="field opts"><label><input type="checkbox" id="gOver" ${["gloss", "check", "voice"].includes(def) ? "checked" : ""}> แปลทับข้อความที่แปลไว้แล้ว</label></div>
     <div class="muted" id="estInfo"></div>`,
     `<button class="btn primary" id="gGo">▶ เริ่มแปล</button>`);
   const eng = () => $("input[name=eng]:checked", body).value;
@@ -1366,14 +1372,8 @@ async function openCheck() {
       return;
     }
     if (t.id === "chkOpen") {
-      const list = ids();
       closeModal();
-      const prev = S.view && S.view.type !== "search" && S.view.type !== "ids" ? S.view.gid : (S.view || {}).prev;
-      S.view = { type: "ids", ids: list, title: `🩺 ผลตรวจ: ${st.kind ? CHECK_KINDS[st.kind].name : "ทุกปัญหา"}`, gid: prev, prev };
-      S.filter = "all";
-      $$("#segFilter button").forEach((x) => x.classList.toggle("active", x.dataset.f === "all"));
-      renderTree();
-      renderList();
+      showIdsView(ids(), `🩺 ผลตรวจ: ${st.kind ? CHECK_KINDS[st.kind].name : "ทุกปัญหา"}`);
       return;
     }
     if (t.id === "chkRetr") { S.checkIds = ids(); closeModal(); openTranslate("check"); return; }
@@ -1407,6 +1407,15 @@ async function openApply() {
 }
 
 // ------------------------------------------------------------------ ค้นหา / แทนที่
+// แสดงรายการข้อความตาม id (ผลตรวจ 🩺 / บทของตัวละคร 🗣)
+function showIdsView(list, title) {
+  const prev = S.view && S.view.type !== "search" && S.view.type !== "ids" ? S.view.gid : (S.view || {}).prev;
+  S.view = { type: "ids", ids: list, title, gid: prev, prev };
+  S.filter = "all";
+  $$("#segFilter button").forEach((x) => x.classList.toggle("active", x.dataset.f === "all"));
+  renderTree();
+  renderList();
+}
 function onSearch() {
   const q = $("#searchInput").value.trim();
   clearTimeout(S.searchT);
@@ -1446,6 +1455,7 @@ async function onMore(act) {
   }
   if (act === "settings") return openSettings();
   if (act === "glossary") return openGlossary();
+  if (act === "voices") return openVoices();
   if (act === "issues") return openIssues();
   if (act === "check") return openCheck();
   if (act === "help") return openHelp();
@@ -1522,6 +1532,10 @@ function openHelp() {
     <li><b>🖥️ AI ในเครื่อง / AI ฟรี</b>: Ollama, LM Studio (ฟรี รันบนการ์ดจอเครื่องนี้) หรือ Gemini, Groq (ฟรีรายวัน ใช้ key ของตัวเอง) วิธีตั้งค่าอยู่ในหน้าต่างแปลอัตโนมัติ เลือกผู้ให้บริการแล้วกด 📋 ดึงรายชื่อโมเดล > ทดสอบ</li>
     <li>Claude ต้องใส่ API key (console.anthropic.com) คิดเงินตามใช้ มีประมาณราคาให้ก่อนเริ่ม</li>
     <li>ถ้าแปลไม่ได้ จะมีรายงานว่าฉากไหน ข้อความไหน เพราะอะไร กด "ไปดู" ได้ (ดูย้อนหลังที่ ⋯ > รายงานปัญหา)</li></ul>
+    <h3>3.5.1 สรรพนามประจำตัวละคร 🗣</h3>
+    <ul><li>กด <b>🗣 สรรพนาม</b> ตั้งว่าตัวละครแต่ละคนแทนตัวเอง / เรียกคนอื่นว่าอะไร เช่น A ใช้ ข้า / เจ้า, B ใช้ ฉัน / เธอ (มีแถวสำหรับบทบรรยาย/ความคิดตัวเองด้วย)</li>
+    <li>AI / Claude และคำสั่งตอน Export ใช้เป็น <b>ค่าเริ่มต้น</b> แต่ปรับตามฉากได้ เช่น ฉากโกรธ/รุนแรงอาจใช้ แก (Google ใช้ไม่ได้)</li>
+    <li>บันทึกแล้วถ้ามีบทที่แปลไว้แล้ว กด 🔁 แปลใหม่ เฉพาะบทของตัวละครที่แก้ได้</li></ul>
     <h3>3.6 สมุดคำ 📖 (ชื่อ / คำที่ไม่อยากให้ AI แปล)</h3>
     <ul><li>กด <b>📖 สมุดคำ</b> ใส่คำต้นฉบับกับคำแปลที่ต้องการ เช่น <code>obama = โอบามา</code> หรือชื่อตัวละคร (มีรายชื่อที่โปรแกรมเดาจากเกมให้กดเพิ่มได้เลย)</li>
     <li>คำเหล่านี้ <b>ไม่ถูกส่งให้ AI / Google แปล</b>: โปรแกรมเปลี่ยนเป็น ⟦คำแปลของคุณ⟧ ก่อนส่ง แล้วถอดวงเล็บออกให้เอง (ทั้งแปลอัตโนมัติ และ Export/Import กับแชท AI) · ช่องที่มีแต่คำนั้น (เช่นช่องชื่อ) ใส่คำแปลให้เลย</li>
@@ -1585,6 +1599,10 @@ function termRe(o) {
 function setGlossary(items) {
   S.glossary = items;
   S.glossWarn = items.filter((g) => g[0] && g[1]).sort((a, b) => b[0].length - a[0].length).map((g) => [termRe(g[0]), g[1]]);
+}
+function extraPrompt(text) {
+  const g = glossPrompt(text);
+  return g + voicePrompt(text, g ? 7 : 6);
 }
 function glossPrompt(text) {
   const used = (S.glossary || []).filter((g) => g[1] && text.includes("⟦" + g[1] + "⟧"));
@@ -1715,6 +1733,143 @@ async function openGlossary() {
   $("#glSave").onclick = () => saveGloss(true);
 }
 
+// ------------------------------------------------------------------ 🗣 สรรพนามประจำตัวละคร
+const VOICE_FIELDS = ["self", "you", "end", "note"];
+const VOICE_SUGGEST = {
+  self: ["ผม", "ฉัน", "ข้า", "หนู", "ดิฉัน", "เรา", "กู", "ข้าพเจ้า", "เค้า", "ชั้น", "อั๊ว", "กระผม", "หม่อมฉัน"],
+  you: ["เธอ", "เจ้า", "นาย", "คุณ", "แก", "ท่าน", "มึง", "ตัวเอง", "เอ็ง", "พี่", "น้อง", "ลื้อ"],
+  end: ["ครับ", "ค่ะ / คะ", "จ้ะ / จ๊ะ", "นะ", "ขอรับ", "เจ้าค่ะ", "วะ", "เว้ย", "ล่ะ", "งับ", "ไม่มี (พูดห้วนๆ)"],
+};
+function whoOf(e) { const sp = e.sp || ""; return sp.startsWith("[") && sp.endsWith("]") ? sp.slice(1, -1) : sp; }
+const NO_SPEAKER = "*";  // บทพูดที่ไม่มีชื่อผู้พูด (บทบรรยาย / ความคิดตัวเอก)
+const NO_SPEAKER_TH = "บรรทัดที่ไม่มีชื่อผู้พูด (บทบรรยาย / ความคิดของตัวเอก)";
+function voiceKey(e) { return e.t === "msg" ? whoOf(e) || NO_SPEAKER : ""; }
+function voiceDesc(d) {
+  return [d.self ? `แทนตัวเองว่า "${d.self}"` : "", d.you ? `เรียกคนที่คุยด้วยว่า "${d.you}"` : "",
+    d.end ? `คำลงท้าย "${d.end}"` : "", d.note || ""].filter(Boolean).join(" · ");
+}
+// คำสั่งเรื่องสรรพนามสำหรับ Export (เฉพาะผู้พูดที่อยู่ในชุดนั้น) ตรงกับ core.voice_rules ฝั่งโปรแกรม
+function voicePrompt(text, no) {
+  const vs = S.voices || {};
+  const seen = new Set();
+  const rows = [];
+  for (const m of text.matchAll(/^<<<(\d+)(?:\|([^>\n]*))?>>>/gm)) {
+    const e = S.entries[+m[1]];
+    const w = m[2] || (e && e.t === "msg" ? NO_SPEAKER : "");
+    if (!w || seen.has(w) || !vs[w]) continue;
+    seen.add(w);
+    const d = voiceDesc(vs[w]);
+    if (d) rows.push(`   - ${w === NO_SPEAKER ? NO_SPEAKER_TH : w}: ${d}`);
+  }
+  if (!rows.length) return "";
+  return `${no}. สรรพนามประจำตัวละคร (ดูจากชื่อผู้พูดใน <<<ตัวเลข|ชื่อผู้พูด>>>) ให้ใช้ตามนี้เป็นค่าเริ่มต้นอย่างสม่ำเสมอ`
+    + " แต่เปลี่ยนได้เมื่อฉากต้องการ เช่น โกรธ ทะเลาะ ฉากรุนแรง อาจใช้ แก / กู / มึง หรือพูดกับคนที่สูงกว่าอาจสุภาพขึ้น:\n" + rows.join("\n") + "\n";
+}
+function faceUrl(f) {
+  S.faceUrl = S.faceUrl || {};
+  if (!S.faceUrl[f]) {
+    S.faceUrl[f] = fetch("/api/face?f=" + encodeURIComponent(f), { headers: { "X-Token": TOKEN } })
+      .then(async (r) => (r.ok ? URL.createObjectURL(await r.blob()) : ""))
+      .catch(() => "");
+  }
+  return S.faceUrl[f];
+}
+async function openVoices() {
+  await flushSave();
+  let r;
+  try { r = await api("/api/voices", {}); } catch (e) { toast(e.message, "err"); return; }
+  const before = JSON.stringify(r.voices || {});
+  const voices = JSON.parse(before);
+  const sps = r.speakers || [];
+  const known = new Set(sps.map((x) => x.who));
+  // ผู้พูดที่ตั้งไว้แต่ไม่พบในเกมแล้ว ยังแสดงไว้ให้ลบได้
+  for (const w of Object.keys(voices)) if (!known.has(w)) sps.push({ who: w, n: 0, done: 0, samples: [], gone: true });
+  const st = { q: "", shown: 150 };
+  const dl = (k) => `<datalist id="vs_${k}">${VOICE_SUGGEST[k].map((x) => `<option value="${esc(x)}">`).join("")}</datalist>`;
+  const body = modal("🗣 สรรพนามประจำตัวละคร", `
+    <p class="muted small" style="margin-top:0">ตั้งว่าแต่ละตัวละคร <b>แทนตัวเอง</b> และ <b>เรียกคนอื่น</b> ว่าอะไร เช่น A ใช้ ข้า / เจ้า, B ใช้ ฉัน / เธอ
+    · ใช้ตอนแปลอัตโนมัติด้วย AI / Claude และใส่ในคำสั่งตอน Export ให้แชท AI (Google ใช้ไม่ได้)
+    · เป็น <b>ค่าเริ่มต้น</b>: AI ยังเปลี่ยนได้ตามฉาก เช่น ฉากโกรธ/รุนแรงอาจใช้ แก หรือกู
+    · ชื่อผู้พูดมาจากช่องชื่อ (MZ/ปลั๊กอิน), 【ชื่อ】, ชื่อ「 หรือบรรทัดแรกที่เป็นชื่อ ถ้าเกมไม่มีชื่อ จะแสดงเป็นรูปหน้า</p>
+    ${dl("self")}${dl("you")}${dl("end")}
+    <div class="gl-head"><b>ผู้พูดในเกม</b> <span class="muted small" id="vCount"></span>
+      <input id="vFilter" placeholder="ค้นหา..." spellcheck="false"></div>
+    <div class="v-wrap"><table class="gl v-tab"><thead><tr><th></th><th>ผู้พูด</th><th>แทนตัวเอง</th><th>เรียกคนที่คุยด้วย</th><th>คำลงท้าย</th><th>นิสัย / วิธีพูด (บอก AI)</th></tr></thead>
+    <tbody id="vBody"></tbody></table><div id="vMore"></div></div>
+    <div id="vAfter" class="small" style="margin-top:8px"></div>`,
+    `<span class="muted small" id="vInfo" style="margin-right:auto"></span><button class="btn" id="vCancel">ปิด</button><button class="btn primary" id="vSave">💾 บันทึก</button>`, true);
+  const readInputs = () => {
+    for (const tr of $$("#vBody tr[data-w]")) {
+      const w = tr.dataset.w;
+      const d = {};
+      for (const k of VOICE_FIELDS) d[k] = $(`.v-${k}`, tr).value.trim();
+      if (VOICE_FIELDS.some((k) => d[k])) voices[w] = d; else delete voices[w];
+    }
+  };
+  const draw = () => {
+    const q = st.q.toLowerCase();
+    const list = sps.filter((x) => !q || x.who.toLowerCase().includes(q) || x.samples.some((t) => t.toLowerCase().includes(q))
+      || VOICE_FIELDS.some((k) => ((voices[x.who] || {})[k] || "").toLowerCase().includes(q)));
+    $("#vBody").innerHTML = list.slice(0, st.shown).map((x) => {
+      const d = voices[x.who] || {};
+      const face = x.face ? `<div class="v-face" data-f="${esc(x.face[0])}" data-i="${x.face[1]}" title="${esc(x.face[0])} #${x.face[1]}"></div>` : `<div class="v-face none"></div>`;
+      const name = x.who === NO_SPEAKER ? `<i>${esc(NO_SPEAKER_TH)}</i>`
+        : x.face_only ? `<span class="muted">รูปหน้า</span> ${esc(x.who)}` : `<b>${esc(x.who)}</b>`;
+      const meta = x.gone ? `<span class="warns">ไม่พบในเกมแล้ว</span>` : `<a href="#" class="v-find" data-w="${esc(x.who)}" title="ดูบทพูดของตัวละครนี้">🔍 ${x.n} บท</a>`;
+      const samp = x.samples.map((t) => esc(t.replace(/\n/g, " "))).join("\n");
+      return `<tr data-w="${esc(x.who)}"><td>${face}</td>
+        <td class="v-who" title="${samp}">${name}<div class="small">${meta}</div><div class="muted small v-samp">${esc((x.samples[0] || "").replace(/\n/g, " ").slice(0, 40))}</div></td>
+        <td><input class="v-self" list="vs_self" value="${esc(d.self || "")}" placeholder="เช่น ข้า" spellcheck="false"></td>
+        <td><input class="v-you" list="vs_you" value="${esc(d.you || "")}" placeholder="เช่น เจ้า" spellcheck="false"></td>
+        <td><input class="v-end" list="vs_end" value="${esc(d.end || "")}" placeholder="เช่น ค่ะ" spellcheck="false"></td>
+        <td><input class="v-note" value="${esc(d.note || "")}" placeholder="เช่น ผู้หญิง สุภาพ / โจรปากหมา" spellcheck="false"></td></tr>`;
+    }).join("") || `<tr><td colspan="6" class="muted small" style="padding:10px">${sps.length ? "ไม่พบ" : "ไม่พบชื่อผู้พูดในเกมนี้"}</td></tr>`;
+    $("#vMore").innerHTML = list.length > st.shown ? `<button class="btn small" id="vMoreBtn">แสดงเพิ่ม (${list.length - st.shown})</button>` : "";
+    $("#vCount").textContent = `(${sps.filter((x) => !x.gone && x.who !== NO_SPEAKER).length} คน · ตั้งแล้ว ${Object.keys(voices).length})`;
+    for (const el of $$(".v-face[data-f]", body)) {
+      faceUrl(el.dataset.f).then((u) => {
+        if (!u) { el.classList.add("none"); return; }
+        const i = +el.dataset.i;
+        el.style.backgroundImage = `url(${u})`;
+        el.style.backgroundPosition = `${(i % 4) * 100 / 3}% ${Math.floor(i / 4) * 100}%`;
+      });
+    }
+  };
+  draw();
+  $("#vFilter").oninput = () => { readInputs(); st.q = $("#vFilter").value.trim(); st.shown = 150; draw(); };
+  body.addEventListener("click", (ev) => {
+    if (ev.target.id === "vMoreBtn") { readInputs(); st.shown += 150; draw(); return; }
+    const f = ev.target.closest(".v-find");
+    if (f) {
+      ev.preventDefault();
+      readInputs();
+      const w = f.dataset.w;
+      const ids = S.entries.filter((e) => voiceKey(e) === w).map((e) => e.id);
+      closeModal();
+      showIdsView(ids, `🗣 ${w === NO_SPEAKER ? NO_SPEAKER_TH : "บทพูดของ " + w}`);
+    }
+  });
+  $("#vCancel").onclick = closeModal;
+  $("#vSave").onclick = async () => {
+    readInputs();
+    const old = JSON.parse(before);
+    try {
+      const res = await api("/api/voices", { voices });
+      S.voices = res.voices || {};
+      $("#vCount").textContent = `(${sps.filter((x) => !x.gone && x.who !== NO_SPEAKER).length} คน · ตั้งแล้ว ${Object.keys(S.voices).length})`;
+    } catch (e) { toast(e.message, "err"); return; }
+    // ตัวละครที่เปลี่ยนสรรพนาม -> บทที่แปลไว้แล้ว อาจอยากแปลใหม่
+    const changed = new Set([...Object.keys(old), ...Object.keys(S.voices)].filter((w) => JSON.stringify(old[w] || null) !== JSON.stringify(S.voices[w] || null)));
+    const ids = S.entries.filter((e) => e.tr && changed.has(voiceKey(e))).map((e) => e.id);
+    S.voiceIds = ids;
+    if (!ids.length) { closeModal(); toast(`บันทึกสรรพนามแล้ว (${Object.keys(S.voices).length} ตัวละคร) ใช้ตอนแปลครั้งต่อไป`, "ok", 6000); return; }
+    $("#vAfter").innerHTML = `✅ บันทึกแล้ว · ตัวละครที่แก้ มีบทที่แปลไว้แล้ว <b>${ids.length}</b> ข้อความ ซึ่งยังใช้สรรพนามแบบเดิม
+      <button class="btn small" id="vRetr">🔁 แปลใหม่ ${ids.length} ข้อความนี้</button> <button class="btn small" id="vExp">📤 Export ให้แชท AI</button>`;
+    $("#vRetr").onclick = () => openTranslate("voice");
+    $("#vExp").onclick = () => openExport("voice");
+  };
+}
+
 // ------------------------------------------------------------------ ลากวาง
 function bindDrop() {
   let depth = 0;
@@ -1765,6 +1920,7 @@ function bindStatic() {
   $("#btnTrView").onclick = () => openTranslate("view");
   $("#btnGRest").onclick = openGoogleRest;
   $("#btnGloss").onclick = openGlossary;
+  $("#btnVoice").onclick = () => openVoices();
   $("#btnCheck").onclick = () => openCheck();
   $$(".tab").forEach((b) => (b.onclick = () => {
     setTab(b.dataset.tab);

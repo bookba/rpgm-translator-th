@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 IS_WIN = os.name == "nt"
 
 STATE = {
@@ -301,14 +301,16 @@ def job_translate(ids, engine="google", overwrite=False):
 
     def run_claude(sn, batch, depth=0):
         for e in batch:
-            e["speaker_name"] = e["speaker"].strip("[]").rsplit(" ", 1)[0] if e["speaker"] else ""
+            e["speaker_name"] = core.who(e)
             e["kind"] = {"msg": "dialogue", "choice": "choice", "script": "script string", "field": "database/UI",
                          "param": "name", "js": "plugin string"}.get(e["t"], "")
         tries = 0
         sendb = [dict(e, text=terms.mask(e["text"])) for e in batch] if terms else batch
         while True:
             try:
-                out, u = mt.claude_batch(client, model, sendb, sn, hints, ccfg)
+                vr = core.voice_rules(p.voices, [core.voice_key(e) for e in batch], en=True)
+                bcfg = dict(ccfg, note=(ccfg["note"].strip() + "\n" + vr).strip()) if vr else ccfg
+                out, u = mt.claude_batch(client, model, sendb, sn, hints, bcfg)
                 usage["in"] += u["in"]
                 usage["out"] += u["out"]
                 break
@@ -354,10 +356,12 @@ def job_translate(ids, engine="google", overwrite=False):
     llm_ctx = {}
 
     def run_llm(sn, batch):
-        items = [{"text": terms.mask(e["text"]),
-                  "who": e["speaker"].strip("[]").rsplit(" ", 1)[0] if e.get("speaker") else ""} for e in batch]
+        items = [{"text": terms.mask(e["text"]), "who": core.who(e)} for e in batch]
+        # สรรพนามประจำตัวละครของผู้พูดในชุดนี้ (ค่าเริ่มต้น AI ปรับตามฉากได้)
+        vr = core.voice_rules(p.voices, [core.voice_key(e) for e in batch])
+        note = "\n".join(x for x in (cfg.get("claude_note", "").strip(), vr) if x)
         try:
-            out = fo.translate(items, hints, llm_ctx.get(sn), cfg.get("claude_note", ""), "auto",
+            out = fo.translate(items, hints, llm_ctx.get(sn), note, "auto",
                                cancelled=lambda: JOB["cancel"])
         except llm.Fatal as ex:
             if fb_google:
@@ -584,6 +588,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "ยังไม่ได้เปิดเกม"}, 400)
             with p.lock:
                 return self._json(p.info())
+        if path == "/api/face":
+            p = STATE["project"]
+            q = urllib.parse.parse_qs(u.query)
+            png = p.face_png((q.get("f") or [""])[0]) if p else None
+            if not png:
+                return self._send(404, b"", "text/plain")
+            return self._send(200, png, "image/png")
         if path == "/api/job":
             q = urllib.parse.parse_qs(u.query)
             since = int((q.get("since") or ["0"])[0])
@@ -849,6 +860,14 @@ class Handler(BaseHTTPRequestHandler):
                 return {"glossary": p.glossary, "changed": {str(k): v for k, v in ch2.items()},
                         "fixed": len(ch2), "miss": miss, "stats": p.term_stats()}
             return {"glossary": p.glossary, "candidates": p.glossary_candidates(), "stats": p.term_stats()}
+        if path == "/api/voices":
+            if "voices" in b:
+                with p.lock:
+                    p.voices = core.clean_voices(b["voices"])
+                    p.save()
+            return {"voices": p.voices, "speakers": p.speakers()}
+        if path == "/api/voice_ids":
+            return {"ids": p.voice_ids(b.get("who") or [], bool(b.get("only_translated", True)))}
         if path == "/api/translate_one":
             import mt
             import translate
