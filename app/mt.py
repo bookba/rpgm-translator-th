@@ -102,7 +102,7 @@ Rules:
 - Keep RPG Maker control codes exactly as they are and in the same place, e.g. \\C[2] \\N[1] \\V[3] \\I[5] \\G \\{ \\} \\! \\. \\| \\> \\< %1 and <tags>. Do not translate or alter them.
 - Keep line breaks: dialogue boxes show about {max_lines} lines of roughly {line_max} characters. Insert \\n line breaks so no line is much longer than that (Thai has no spaces, so break between words/phrases).
 - Use the speaker and scene for tone and pronouns (ผม/ฉัน/ข้า, ครับ/ค่ะ, etc.) consistently per character.
-- Text in ⟦...⟧ is a noun (a person's name, a thing, a place...) the translator already translated into Thai. Keep it exactly as is, brackets included, and never change, translate or drop it. Use it as a noun in the sentence and put modifiers in Thai word order, e.g. "big ⟦สมชาย⟧" -> "⟦สมชาย⟧ตัวใหญ่".
+- ⟦W1⟧ ⟦W2⟧ ... stand for nouns (a person's name, a thing, a place...) the translator translates themself. Keep each exactly as is, brackets included, and never change, translate or drop it. Use it as a noun in the sentence and put modifiers in Thai word order, e.g. "big ⟦W1⟧" -> "⟦W1⟧ตัวใหญ่".
 - Short UI terms (menus, items, skills, stats) should be short and game-like.
 - If an item is only symbols/numbers/codes, return it unchanged.
 {extra}{hints}"""
@@ -119,7 +119,7 @@ def claude_client(api_key: str):
 
 
 def claude_batch(client, model: str, batch, scene: str, glossary, cfg) -> tuple[dict[int, str], dict]:
-    """glossary = [(คำในวงเล็บ, ชนิดของคำ)] เช่น ("⟦สมชาย⟧", "ชื่อคน ผู้ชาย") บอกเฉพาะชนิด ไม่บอกคำแปล"""
+    """glossary = [(คำในวงเล็บ, ชนิดของคำ)] เช่น ("⟦W1⟧", "ชื่อคน ผู้ชาย") บอกเฉพาะชนิด ไม่บอกคำแปล"""
     import anthropic
     alltext = "\n".join(e["text"] for e in batch)
     hl = [(o, t) for o, t in (glossary or []) if o and t and o in alltext]
