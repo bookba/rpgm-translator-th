@@ -163,6 +163,7 @@ async function loadProject() {
   S.proj = p;
   S.entries = p.entries;
   setGlossary(p.glossary || []);
+  S.checkOk = new Set(p.check_ok || []);
   S.fit = p.fit; S.fitW = p.fit_widths || {};
   S.byGroup = {};
   S.groups = {};
@@ -398,6 +399,7 @@ function showSub(gid, first, count) {
 function currentEntries() {
   const v = S.view;
   if (!v) return [];
+  if (v.type === "ids") return v.ids.map((i) => S.entries[i]).filter(Boolean);
   if (v.type === "search") {
     const q = v.q.toLowerCase();
     return S.entries.filter((e) => e.o.toLowerCase().includes(q) || (e.tr || "").toLowerCase().includes(q) || (e.sp || "").toLowerCase().includes(q));
@@ -416,6 +418,7 @@ function viewTitle() {
   const v = S.view;
   if (!v) return "";
   if (v.type === "search") return `ผลการค้นหา "${v.q}"`;
+  if (v.type === "ids") return v.title;
   const g = S.groups[v.gid];
   if (v.type === "sub") { const e = S.entries[v.first]; return `${g.name} › ${e ? e.s : ""}`; }
   return g ? g.name : "";
@@ -450,13 +453,14 @@ function renderMore() {
   const frag = document.createDocumentFragment();
   for (let i = S.rendered; i < end; i++) {
     const e = S.viewList[i];
-    const subKey = (S.view.type === "search" ? e.g + "|" : "") + e.s;
-    if (subKey !== S.lastSub && (e.s || S.view.type === "search")) {
+    const flat = S.view.type === "search" || S.view.type === "ids";
+    const subKey = (flat ? e.g + "|" : "") + e.s;
+    if (subKey !== S.lastSub && (e.s || flat)) {
       const h = document.createElement("div");
       h.className = "sec-head";
       const g = S.groups[e.g];
-      h.innerHTML = S.view.type === "search" || S.view.type === "group" && g.kind === "other"
-        ? `${esc(S.view.type === "search" ? g.name + " › " : "")}${esc(e.s || "")}`
+      h.innerHTML = flat || S.view.type === "group" && g.kind === "other"
+        ? `${esc(flat ? g.name + " › " : "")}${esc(e.s || "")}`
         : `${esc(e.s)} <span class="muted small">${esc(g.name)}</span>`;
       frag.appendChild(h);
       S.lastSub = subKey;
@@ -520,6 +524,7 @@ function applySame(row) {
     const x = S.entries[id];
     if (x.tr === tr) continue;
     x.tr = tr;
+    S.checkOk && S.checkOk.delete(id);
     S.dirty[id] = tr;
     n++;
     const r = $(`.row[data-id="${id}"]`);
@@ -533,35 +538,98 @@ function autosize(ta) {
   ta.style.height = ta.scrollHeight + 2 + "px";
 }
 function visualLen(s) { return s.replace(CODE_RE, "").replace(THAI_ZW, "").length; }
-function warnings(e) {
+// ---------------------------------------------------------------- 🩺 ตรวจคำแปล
+// ชนิดปัญหา: sev "bad" = ควรแก้ก่อนใส่ลงเกม, "" = น่าสงสัย, "fit" = ล้นกล่อง (โปรแกรมจัดให้ตอนใส่ลงเกม)
+const CHECK_KINDS = {
+  code: { sev: "bad", fix: true, name: "โค้ดเกมหาย", tip: "เช่น \\N[1] ชื่อตัวละคร \\C[2] สี \\V[3] ตัวแปร \\I[5] ไอคอน หายไปจากคำแปล ในเกมชื่อ/สี/ตัวเลขนั้นจะไม่ขึ้น" },
+  ph: { sev: "bad", fix: true, name: "เครื่องหมาย ⟦ ⟧ ค้าง", tip: "เครื่องหมายแทนโค้ด/คำในสมุดคำที่ AI ไม่ได้ถอดออก จะโผล่ในเกมตรงๆ" },
+  junk: { sev: "bad", fix: true, name: "ขยะจาก AI", tip: "หัว <<<12>>> หรือ ``` ที่ติดมาจากคำตอบ AI" },
+  codex: { sev: "bad", fix: false, name: "โค้ดเกินมา", tip: "มีโค้ดที่ต้นฉบับไม่มี (AI แต่งเพิ่มหรือแก้ตัวเลขในโค้ด) อาจทำให้สี/ชื่อผิด" },
+  bsl: { sev: "", fix: true, name: "มี \\ ที่ไม่ใช่โค้ด", tip: "เกมจะกลืนตัว \\ ทิ้ง ข้อความอาจแสดงผิด" },
+  cjk: { sev: "", fix: false, name: "ยังมีภาษาญี่ปุ่น/จีนเหลือ", tip: "แปลไม่ครบ มีคานะ/คันจิค้างอยู่ในคำแปล" },
+  same: { sev: "", fix: false, name: "ยังเป็นต้นฉบับ", tip: "คำแปลเหมือนต้นฉบับทุกตัวอักษร (ยังไม่ได้แปล)" },
+  num: { sev: "", fix: false, name: "ตัวเลขไม่ตรง", tip: "ตัวเลขในต้นฉบับไม่อยู่ในคำแปล (ถ้าเขียนเป็นคำแล้วก็ไม่เป็นไร)" },
+  loop: { sev: "", fix: false, name: "ข้อความซ้ำวน", tip: "มีคำเดิมซ้ำต่อกันหลายรอบ มักเกิดจาก AI วนลูป" },
+  len: { sev: "", fix: false, name: "ยาว/สั้นผิดปกติ", tip: "อาจแปลขาด หรือ AI ใส่คำอธิบาย/แปลรวมข้อความอื่นมาด้วย" },
+  gloss: { sev: "", fix: false, name: "ไม่ตรงสมุดคำ 📖", tip: "ไม่ได้ใช้คำแปลที่กำหนดไว้ในสมุดคำ" },
+  quote: { sev: "", fix: false, name: "เครื่องหมายคำพูดในสคริปต์", tip: "โปรแกรมจะใส่ \\ ให้ตอนใส่ลงเกม" },
+  fit: { sev: "fit", fix: false, name: "ยาวเกินกล่อง", tip: "ตอนใส่ลงเกมโปรแกรมจะตัดบรรทัด/แบ่งกล่องให้เอง" },
+};
+const CJK_RE1 = /[぀-ヺヽ-ヿ㐀-䶿一-鿿豈-﫿ｦ-ﾟ가-힯]/;
+const PH_RE1 = /⟦|⟧|〚|〛|\[\[\s*\d+\s*\]\]/;
+const JUNK_RE1 = /^\s*(?:<<<\s*\d*[^>\n]*>{0,3}|>>>|```[\w-]*)\s*$/m;
+const STRAY_BSL1 = /(?<!\\)\\(?![A-Za-z{}$.|!><^\\])/;
+const ck = (c) => c.startsWith("\\") ? c.toLowerCase() : c; // \n[1] = \N[1] ในเกม
+function nums(s) {
+  s = s.replace(CODE_RE, " ").replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/[๐-๙]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x0E50 + 48));
+  return (s.match(/\d+/g) || []).map((n) => String(+n));
+}
+// คืน [[ระดับ, ข้อความ, ชนิด], ...]  withFit=false ข้ามการคำนวณกล่อง (ช้า)
+function checkEntry(e, withFit = true) {
   const w = [];
   const tr = e.tr || "";
-  if (!tr) return w;
-  const ck = (c) => c.startsWith("\\") ? c.toLowerCase() : c; // \n[1] = \N[1] ในเกม
+  if (!tr || (S.checkOk && S.checkOk.has(e.id))) return w;
+  const add = (k, msg) => w.push([CHECK_KINDS[k].sev, msg || CHECK_KINDS[k].name, k]);
   const codes = (e.o.match(CODE_RE) || []);
-  const trCodes = (tr.match(CODE_RE) || []).map(ck);
+  const trCodesRaw = tr.replace(new RegExp(JUNK_RE1.source, "gm"), "").match(CODE_RE) || [];
+  const trCodes = trCodesRaw.map(ck);
   const miss = codes.filter((c) => { const i = trCodes.indexOf(ck(c)); if (i >= 0) { trCodes.splice(i, 1); return false; } return true; });
-  if (miss.length) w.push(["bad", "โค้ดหาย: " + [...new Set(miss)].join(" ")]);
-  if (e.t === "msg") {
+  if (miss.length) add("code", "โค้ดหาย: " + [...new Set(miss)].join(" "));
+  const oCodes = codes.map(ck);
+  const extra = trCodesRaw.filter((c) => { const i = oCodes.indexOf(ck(c)); if (i >= 0) { oCodes.splice(i, 1); return false; } return true; });
+  if (extra.length) add("codex", "โค้ดเกินมา: " + [...new Set(extra)].join(" "));
+  if (PH_RE1.test(tr) && !PH_RE1.test(e.o)) add("ph");
+  if (JUNK_RE1.test(tr) && !JUNK_RE1.test(e.o)) add("junk");
+  if (e.t !== "script" && e.t !== "js" && STRAY_BSL1.test(tr) && !STRAY_BSL1.test(e.o)) add("bsl");
+  const oCjk = CJK_RE1.test(e.o);
+  if (oCjk && tr.trim() === e.o.trim()) add("same");
+  else if (oCjk && CJK_RE1.test(tr.replace(CODE_RE, ""))) add("cjk");
+  if (tr.trim() !== e.o.trim()) {
+    const tn = nums(tr);
+    const nm = nums(e.o).filter((n) => { const i = tn.indexOf(n); if (i >= 0) { tn.splice(i, 1); return false; } return true; });
+    if (nm.length) add("num", "ตัวเลขไม่ตรง: " + [...new Set(nm)].join(" "));
+    const loopRe = /(.{4,}?)\1{4,}/s;
+    if (loopRe.test(tr) && !loopRe.test(e.o)) add("loop");
+    const ol = visualLen(e.o), tl = visualLen(tr);
+    if (ol >= 8) {
+      const r = tl / ol, hi = oCjk ? 8 : 4, lo = oCjk ? 0.25 : 0.3;
+      if (r > hi) add("len", `ยาวผิดปกติ (${tl} ตัว ต้นฉบับ ${ol}) อาจมีคำอธิบาย/ข้อความอื่นปนมา`);
+      else if (r < lo) add("len", `สั้นผิดปกติ (${tl} ตัว ต้นฉบับ ${ol}) อาจแปลไม่ครบ`);
+    }
+  }
+  if (e.t === "msg" && withFit) {
     const lines = tr.split("\n");
     if (S.fit && S.fit.enabled) {
       const est = fitEstimate(e, tr);
       if (est.long || est.boxes > 1)
-        w.push(["fit", est.boxes > 1 ? `ยาวเกินกล่อง ตอนใส่ลงเกมจะแบ่งเป็น ${est.boxes} กล่องข้อความ (กดดูตัวอย่าง)`
-          : `${est.long} บรรทัดยาวเกินกล่อง ตอนใส่ลงเกมจะตัดบรรทัดให้ (กดดูตัวอย่าง)`]);
+        add("fit", est.boxes > 1 ? `ยาวเกินกล่อง ตอนใส่ลงเกมจะแบ่งเป็น ${est.boxes} กล่องข้อความ (กดดูตัวอย่าง)`
+          : `${est.long} บรรทัดยาวเกินกล่อง ตอนใส่ลงเกมจะตัดบรรทัดให้ (กดดูตัวอย่าง)`);
     } else {
       const lm = S.settings.lineMax;
       const long = lines.filter((l) => visualLen(l) > lm).length;
-      if (long) w.push(["", `${long} บรรทัดยาวเกิน ${lm} ตัวอักษร (อาจล้นกล่องข้อความ)`]);
-      if (lines.length > S.settings.maxLines) w.push(["", `${lines.length} บรรทัด (กล่องข้อความแสดงได้ ${S.settings.maxLines})`]);
+      if (long) w.push(["", `${long} บรรทัดยาวเกิน ${lm} ตัวอักษร (อาจล้นกล่องข้อความ)`, "fit"]);
+      if (lines.length > S.settings.maxLines) w.push(["", `${lines.length} บรรทัด (กล่องข้อความแสดงได้ ${S.settings.maxLines})`, "fit"]);
     }
   }
   for (const [o, t] of S.glossWarn || []) {
     o.lastIndex = 0;
-    if (o.test(e.o) && !tr.includes(t)) { w.push(["", `คำว่า ${o.src} ต้องแปลว่า "${t}" (สมุดคำ 📖)`]); break; }
+    if (o.test(e.o) && !tr.includes(t)) { add("gloss", `คำว่า ${o.src} ต้องแปลว่า "${t}" (สมุดคำ 📖)`); break; }
   }
-  if (e.t === "script" && /["'`]/.test(tr)) w.push(["", "มีเครื่องหมายคำพูดในสคริปต์ (โปรแกรมจะใส่ \\ ให้)"]);
+  if (e.t === "script" && /["'`]/.test(tr)) add("quote", "มีเครื่องหมายคำพูดในสคริปต์ (โปรแกรมจะใส่ \\ ให้)");
   return w;
+}
+function warnings(e) { return checkEntry(e, true); }
+function isBad(e) { return e.tr && checkEntry(e, false).some((w) => w[0] === "bad"); }
+function updateCheckBadge() {
+  clearTimeout(S.badgeT);
+  S.badgeT = setTimeout(() => {
+    const b = $("#btnCheck");
+    if (!b || !S.entries.length) return;
+    const n = S.entries.filter(isBad).length;
+    b.innerHTML = "🩺 ตรวจคำแปล" + (n ? ` <span class="badge-bad">${n}</span>` : "");
+    b.title = n ? `มี ${n} ข้อความที่โค้ดเกมหาย/มีขยะจาก AI กดเพื่อดูและซ่อม` : "ตรวจหาโค้ดเกมที่หาย คำที่ยังไม่แปล ฯลฯ";
+  }, 400);
 }
 function showWarns(e, row) {
   const w = warnings(e);
@@ -623,6 +691,7 @@ function onListInput(ev) {
   const row = ta.closest(".row");
   const e = S.entries[+row.dataset.id];
   e.tr = ta.value;
+  S.checkOk && S.checkOk.delete(e.id);
   ta.classList.toggle("done", !!e.tr.trim());
   autosize(ta);
   showWarns(e, row);
@@ -716,6 +785,7 @@ function updateOverall() {
   const pct = t ? (d * 100) / t : 0;
   $("#overallBar").style.width = pct + "%";
   $("#overallText").textContent = `แปลแล้ว ${d.toLocaleString()} / ${t.toLocaleString()} (${pct.toFixed(1)}%)`;
+  updateCheckBadge();
 }
 window.addEventListener("beforeunload", () => {
   if (Object.keys(S.dirty).length) navigator.sendBeacon && fetch("/api/save", { method: "POST", keepalive: true, headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ changes: S.dirty }) });
@@ -747,6 +817,7 @@ function scopeOptions(def = "view") {
     ["dialog", `บทสนทนาทั้งหมด (${S.entries.filter((e) => S.groups[e.g].kind !== "other").length})`],
     ["other", `ข้อความอื่นๆ ทั้งหมด (${S.entries.filter((e) => S.groups[e.g].kind === "other").length})`],
     ["all", `ทั้งเกม (${S.entries.length})`],
+    ...(S.checkIds && S.checkIds.length ? [["check", `ข้อความที่ 🩺 ตรวจพบปัญหา (${S.checkIds.length})`]] : []),
     ...(S.glossMiss && S.glossMiss.length ? [["gloss", `ข้อความที่ยังไม่ได้ใช้คำในสมุดคำ 📖 (${S.glossMiss.length})`]] : []),
   ];
   return opts.map(([k, t]) => `<label><input type="radio" name="scope" value="${k}" ${k === def ? "checked" : ""}> ${esc(t)}</label>`).join("");
@@ -755,6 +826,7 @@ function scopeIds(scope) {
   let list;
   if (scope === "checked") return checkedIds();
   if (scope === "gloss") return [...(S.glossMiss || [])];
+  if (scope === "check") return [...(S.checkIds || [])];
   if (scope === "view") list = currentEntries();
   else if (scope === "group") list = S.byGroup[S.view.gid];
   else if (scope === "dialog") list = S.entries.filter((e) => S.groups[e.g].kind !== "other");
@@ -770,7 +842,7 @@ async function openExport(defScope) {
   const body = modal("Export ข้อความ (นำไปให้ AI แปล)", `
     <div class="field"><label class="h">ข้อความที่จะส่งออก</label><div class="opts" style="flex-direction:column">${scopeOptions(defScope || "view")}</div></div>
     <div class="field opts">
-      <label><input type="checkbox" id="exTodo" checked> เฉพาะที่ยังไม่แปล</label>
+      <label><input type="checkbox" id="exTodo" ${defScope === "check" || defScope === "gloss" ? "" : "checked"}> เฉพาะที่ยังไม่แปล</label>
       <label><input type="checkbox" id="exPrompt" ${S.settings.prompt ? "checked" : ""}> ใส่คำสั่งสำหรับ AI ไว้ด้านบน</label>
       <label title="เช่น \\N[1] \\C[2] จะกลายเป็น ⟦1⟧ ⟦2⟧ ตอน Import โปรแกรมจะใส่โค้ดจริงกลับให้เอง"><input type="checkbox" id="exMask" ${S.settings.maskCodes ? "checked" : ""}> แทนโค้ดเกมด้วย ⟦1⟧ ⟦2⟧ (กัน AI แปล/แก้โค้ด)</label>
     </div>
@@ -914,7 +986,7 @@ function afterImport(r) {
       + ` เปิด Export (ติ๊ก "เฉพาะที่ยังไม่แปล") แล้วคัดลอกใหม่ หรือลดขนาดชุดลง`;
   }
   if (r.code_lost && r.code_lost.length) {
-    msg += `\n⚠ ${r.code_lost.length} รายการโค้ดเกมหาย/ถูกแก้ (เช่น \\N[1]) กดตัวกรอง "มีคำเตือน" เพื่อแก้`;
+    msg += `\n⚠ ${r.code_lost.length} รายการโค้ดเกมหาย/ถูกแก้ (เช่น \\N[1]) กด 🩺 ตรวจคำแปล เพื่อซ่อม/แปลใหม่`;
     S.filter = "warn";
     $$("#segFilter button").forEach((x) => x.classList.toggle("active", x.dataset.f === "warn"));
     renderList();
@@ -930,6 +1002,7 @@ function applyChanged(changed) {
     const e = S.entries[+id];
     if (!e) continue;
     e.tr = tr;
+    S.checkOk && S.checkOk.delete(e.id);
     const row = $(`.row[data-id="${id}"]`);
     if (row) { const ta = $("textarea", row); ta.value = tr; ta.classList.toggle("done", !!tr); autosize(ta); showWarns(e, row); }
   }
@@ -997,7 +1070,7 @@ async function openTranslate(defScope) {
     </div>
     <div class="field"><label class="h">ข้อความที่จะแปล</label><div class="opts" style="flex-direction:column">${scopeOptions(def)}</div>
       <div class="muted small">💡 ติ๊กช่องหน้าชื่อฉาก/หมวดในแถบซ้ายเพื่อเลือกหลายฉาก</div></div>
-    <div class="field opts"><label><input type="checkbox" id="gOver" ${def === "gloss" ? "checked" : ""}> แปลทับข้อความที่แปลไว้แล้ว</label></div>
+    <div class="field opts"><label><input type="checkbox" id="gOver" ${def === "gloss" || def === "check" ? "checked" : ""}> แปลทับข้อความที่แปลไว้แล้ว</label></div>
     <div class="muted" id="estInfo"></div>`,
     `<button class="btn primary" id="gGo">▶ เริ่มแปล</button>`);
   const eng = () => $("input[name=eng]:checked", body).value;
@@ -1197,6 +1270,117 @@ function gotoIssue(x) {
     if (row) { row.scrollIntoView({ block: "center" }); row.classList.add("focus"); }
   }, 100);
 }
+// ---------------------------------------------------------------- 🩺 หน้าต่างตรวจคำแปล
+async function openCheck() {
+  await flushSave();
+  const st = { kind: "", fit: false, scope: "all", shown: 200 };
+  const body = modal("🩺 ตรวจคำแปล", `
+    <div class="chk-top">
+      <label>ตรวจ: <select id="chkScope"><option value="all">ทั้งเกม</option><option value="view">หน้าที่เปิดอยู่ (${esc(viewTitle())})</option>${S.checked.size ? `<option value="checked">ฉากที่ติ๊กไว้</option>` : ""}</select></label>
+      <label class="small"><input type="checkbox" id="chkFit"> ตรวจความยาวเกินกล่องด้วย (ช้า · โปรแกรมจัดให้เองตอนใส่ลงเกมอยู่แล้ว)</label>
+    </div>
+    <div id="chkKinds" class="chk-kinds"></div>
+    <div id="chkActs" class="chk-acts"></div>
+    <div id="chkList"></div>`, "", true);
+  let res = [];
+  const run = () => {
+    const sc = st.scope;
+    const list = sc === "view" ? currentEntries() : sc === "checked" ? checkedIds().map((i) => S.entries[i]) : S.entries;
+    res = [];
+    for (const e of list) {
+      if (!e || !e.tr) continue;
+      const w = checkEntry(e, st.fit);
+      if (w.length) res.push({ e, w });
+    }
+    const sevRank = (x) => x.w.some((y) => y[0] === "bad") ? 0 : x.w.some((y) => y[0] === "") ? 1 : 2;
+    res.sort((a, b) => sevRank(a) - sevRank(b) || a.e.id - b.e.id);
+    render();
+  };
+  const sel = () => st.kind ? res.filter((x) => x.w.some((y) => y[2] === st.kind)) : res;
+  const fixable = (x) => x.w.some((y) => CHECK_KINDS[y[2]] && CHECK_KINDS[y[2]].fix);
+  const icon = (sev) => sev === "bad" ? "⛔" : sev === "fit" ? "📐" : "⚠";
+  const render = () => {
+    const cnt = {};
+    for (const x of res) for (const k of new Set(x.w.map((y) => y[2]))) cnt[k] = (cnt[k] || 0) + 1;
+    if (st.kind && !cnt[st.kind]) st.kind = "";
+    const hidden = S.checkOk.size ? ` <span class="muted small">(ซ่อนที่กด 👌 ไม่เป็นไร ไว้ ${S.checkOk.size} ข้อความ · <a href="#" id="chkUnhide">แสดงอีกครั้ง</a>)</span>` : "";
+    $("#chkKinds", body).innerHTML = !res.length ? `<p class="ok-big">✅ ไม่พบปัญหา${hidden}</p>`
+      : `<button class="chip-k ${st.kind ? "" : "on"}" data-k="">ทั้งหมด <b>${res.length}</b></button>` +
+      Object.keys(CHECK_KINDS).filter((k) => cnt[k]).map((k) => {
+        const c = CHECK_KINDS[k];
+        return `<button class="chip-k sev-${c.sev || "warn"} ${st.kind === k ? "on" : ""}" data-k="${k}" title="${esc(c.tip)}">${icon(c.sev)} ${esc(c.name)} <b>${cnt[k]}</b></button>`;
+      }).join("") + hidden;
+    const cur = sel();
+    const nFix = cur.filter(fixable).length;
+    const k = st.kind && CHECK_KINDS[st.kind];
+    $("#chkActs", body).innerHTML = !cur.length ? "" : `
+      ${k ? `<div class="muted small">${esc(k.tip)}</div>` : `<div class="muted small">⛔ = ควรแก้ก่อนใส่ลงเกม · ⚠ = น่าสงสัย ลองดูอีกที · กดหัวข้อด้านบนเพื่อดูทีละชนิด</div>`}
+      <div class="btn-row">
+        ${nFix ? `<button class="btn primary" id="chkFix" title="ใส่โค้ดเกมกลับ (⟦1⟧ เป็น \\N[1], ＼N[1] เป็น \\N[1], โค้ดหัว/ท้ายประโยค), ลบ <<<12>>> และ \`\`\`, ถอด ⟦คำ⟧ ของสมุดคำ, ลบ \\ ที่ไม่ใช่โค้ด">🔧 ซ่อมอัตโนมัติ (${nFix})</button>` : ""}
+        <button class="btn" id="chkOpen" title="แสดงเฉพาะข้อความเหล่านี้ในรายการหลัก แก้เองได้เลย">📝 แก้เองในรายการ (${cur.length})</button>
+        <button class="btn" id="chkRetr" title="ส่งข้อความเหล่านี้ไปแปลใหม่ (Google / AI / Claude) แปลทับของเดิม">🔁 แปลใหม่ (${cur.length})</button>
+        <button class="btn" id="chkExport" title="Export ข้อความเหล่านี้ไปให้ AI แปลใหม่">⬇ Export</button>
+        ${k && k.sev !== "bad" ? `<button class="btn" id="chkOkAll" title="ซ่อนคำเตือนของทุกข้อความในหัวข้อนี้ (ถ้าแก้คำแปลภายหลังจะตรวจใหม่)">👌 ไม่เป็นไรทั้งหมด</button>` : ""}
+      </div>`;
+    $("#chkList", body).innerHTML = !cur.length ? "" : `<table class="issues chk"><thead><tr><th>#</th><th>ต้นฉบับ</th><th>คำแปล</th><th>ปัญหา</th><th></th></tr></thead><tbody>
+      ${cur.slice(0, st.shown).map((x) => `<tr data-id="${x.e.id}">
+        <td class="muted small">${x.e.id}<br>${esc(S.groups[x.e.g].name)}${x.e.s ? " › " + esc(x.e.s) : ""}</td>
+        <td class="chk-txt">${hlCodes(x.e.o)}</td><td class="chk-txt">${hlCodes(x.e.tr)}</td>
+        <td class="small">${x.w.map((y) => `<div class="${y[0] === "bad" ? "warns bad" : "warns"}">${icon(y[0])} ${esc(y[1])}</div>`).join("")}</td>
+        <td class="nowrap"><button class="btn small" data-go="${x.e.id}">ไปดู</button><br><button class="btn small" data-ok="${x.e.id}" title="คำเตือนนี้ไม่เป็นไร ซ่อนไว้ (ถ้าแก้คำแปลภายหลังจะตรวจใหม่)">👌</button></td></tr>`).join("")}
+      </tbody></table>${cur.length > st.shown ? `<button class="btn" id="chkMore">แสดงเพิ่ม (${cur.length - st.shown})</button>` : ""}`;
+  };
+  const ids = () => sel().map((x) => x.e.id);
+  const setOk = async (list, on = true) => {
+    try {
+      const r = await api("/api/check_ok", { ids: list, on });
+      S.checkOk = new Set(r.check_ok);
+      run();
+      if (S.view) renderList();
+      updateCheckBadge();
+    } catch (er) { toast(er.message, "err"); }
+  };
+  body.addEventListener("change", (ev) => {
+    if (ev.target.id === "chkScope") { st.scope = ev.target.value; run(); }
+    if (ev.target.id === "chkFit") { st.fit = ev.target.checked; run(); }
+  });
+  body.addEventListener("click", async (ev) => {
+    const t = ev.target.closest("button, a");
+    if (!t) return;
+    if (t.id === "chkUnhide") { ev.preventDefault(); await setOk([...S.checkOk], false); return; }
+    if (t.dataset.k !== undefined) { st.kind = t.dataset.k; st.shown = 200; render(); return; }
+    if (t.dataset.go) { closeModal(); gotoIssue({ first: +t.dataset.go }); return; }
+    if (t.dataset.ok) { await setOk([+t.dataset.ok]); return; }
+    if (t.id === "chkMore") { st.shown += 300; render(); return; }
+    if (t.id === "chkOkAll") { await setOk(ids()); return; }
+    if (t.id === "chkFix") {
+      t.disabled = true;
+      const fx = sel().filter(fixable).map((x) => x.e.id);
+      try {
+        const r = await api("/api/autofix", { ids: fx });
+        applyChanged(r.changed || {});
+        const n = Object.keys(r.changed || {}).length;
+        run();
+        toast(`ซ่อมแล้ว ${n} ข้อความ` + (r.still.length ? ` · ยังมีโค้ดหาย ${r.still.length} ข้อความที่โปรแกรมเดาตำแหน่งไม่ได้ ให้แก้เอง (📝) หรือแปลใหม่ (🔁)` : ""), r.still.length ? "err" : "ok", 9000);
+      } catch (er) { toast(er.message, "err"); t.disabled = false; }
+      return;
+    }
+    if (t.id === "chkOpen") {
+      const list = ids();
+      closeModal();
+      const prev = S.view && S.view.type !== "search" && S.view.type !== "ids" ? S.view.gid : (S.view || {}).prev;
+      S.view = { type: "ids", ids: list, title: `🩺 ผลตรวจ: ${st.kind ? CHECK_KINDS[st.kind].name : "ทุกปัญหา"}`, gid: prev, prev };
+      S.filter = "all";
+      $$("#segFilter button").forEach((x) => x.classList.toggle("active", x.dataset.f === "all"));
+      renderTree();
+      renderList();
+      return;
+    }
+    if (t.id === "chkRetr") { S.checkIds = ids(); closeModal(); openTranslate("check"); return; }
+    if (t.id === "chkExport") { S.checkIds = ids(); closeModal(); openExport("check"); return; }
+  });
+  run();
+}
 function openIssues() {
   const body = modal("รายงานปัญหาการแปลล่าสุด", `<div id="issBox"></div>`, "", true);
   if (!(S.lastIssues || []).length) { $("#issBox", body).innerHTML = `<p class="muted">ยังไม่มีปัญหาจากการแปลอัตโนมัติครั้งล่าสุด</p>`; return; }
@@ -1205,7 +1389,7 @@ function openIssues() {
 async function openApply() {
   await flushSave();
   const [d] = groupStats(S.entries);
-  const bad = S.entries.filter((e) => e.tr && warnings(e).some((w) => w[0] === "bad")).length;
+  const bad = S.entries.filter(isBad).length;
   modal("ใส่คำแปลลงเกม", `
     <p>จะเขียนคำแปล <b>${d.toLocaleString()}</b> รายการลงไฟล์เกม</p>
     <ul>
@@ -1214,7 +1398,7 @@ async function openApply() {
       <li>ถ้าเกมแพ็กไว้ใน .exe (แตกไฟล์ออกมาใน _extracted) จะสร้างเกมฉบับแปลในโฟลเดอร์ <code>_TH</code> ให้ (ครั้งแรกดาวน์โหลด NW.js ~70 MB)</li>
       <li>ใส่ฟอนต์ไทย + ปลั๊กอิน <code>RPGMTR_ThaiFix</code> ให้อัตโนมัติ กันสระ/วรรณยุกต์ลอย เพี้ยน หรือเลยขอบกล่องข้อความ</li>
     </ul>
-    ${bad ? `<p class="warns bad">⚠ มี ${bad} รายการที่โค้ดควบคุมหาย (กดตัวกรอง "มีคำเตือน" เพื่อดู) เกมยังเล่นได้ แต่สี/ชื่อ/ตัวแปรในข้อความนั้นอาจหายไป</p>` : ""}`,
+    ${bad ? `<p class="warns bad">⚠ มี ${bad} รายการที่โค้ดเกมหาย/มีขยะจาก AI (กด 🩺 ตรวจคำแปล เพื่อซ่อม) เกมยังเล่นได้ แต่สี/ชื่อ/ตัวแปรในข้อความนั้นอาจหายไป</p>` : ""}`,
     `<button class="btn" id="apCancel">ยกเลิก</button><button class="btn primary" id="apGo">💾 ใส่คำแปลลงเกม</button>`);
   $("#apCancel").onclick = closeModal;
   $("#apGo").onclick = async () => {
@@ -1227,8 +1411,8 @@ function onSearch() {
   const q = $("#searchInput").value.trim();
   clearTimeout(S.searchT);
   S.searchT = setTimeout(() => {
-    if (!q) { if (S.view && S.view.type === "search") showGroup(S.view.prev || S.proj.groups[0].id); return; }
-    const prev = S.view && S.view.type !== "search" ? S.view.gid : (S.view || {}).prev;
+    if (!q) { if (S.view && (S.view.type === "search" || S.view.type === "ids")) showGroup(S.view.prev || S.proj.groups[0].id); return; }
+    const prev = S.view && S.view.type !== "search" && S.view.type !== "ids" ? S.view.gid : (S.view || {}).prev;
     S.view = { type: "search", q, prev, gid: prev };
     renderTree();
     renderList();
@@ -1263,6 +1447,7 @@ async function onMore(act) {
   if (act === "settings") return openSettings();
   if (act === "glossary") return openGlossary();
   if (act === "issues") return openIssues();
+  if (act === "check") return openCheck();
   if (act === "help") return openHelp();
   if (act === "update") return checkUpdate(true);
   if (act === "close") {
@@ -1321,7 +1506,7 @@ function openHelp() {
     <p>ลากโฟลเดอร์เกม RPG Maker MV/MZ มาวางในหน้าต่างนี้ หรือลากไปวางบนไฟล์ <code>RPGM_Translator.bat</code> หรือกด "เลือกโฟลเดอร์เกม"
     เกมที่แพ็กไว้ใน .exe ไฟล์เดียว ต้องแตกไฟล์ออกมาก่อน (ต้องมีโฟลเดอร์ <code>www\\data</code> หรือ <code>data</code>)</p>
     <h3>2. แปล / แก้คำแปล</h3>
-    <ul><li>แท็บ <b>บทสนทนา / ฉาก</b> แบ่งตามแผนที่ และ event ในแผนที่ (กด ▶ เพื่อดู event ย่อย) รวมถึงเหตุการณ์ส่วนกลางและฉากต่อสู้</li>
+    <ul><li><b>🩺 ตรวจคำแปล</b> หาโค้ดเกมที่หาย (\\N[1] \\C[2] ...), ⟦1⟧ ค้าง, ขยะจาก AI, ภาษาญี่ปุ่นที่ยังเหลือ, ตัวเลขไม่ตรง ฯลฯ กด 🔧 ซ่อมอัตโนมัติ หรือ 🔁 แปลใหม่เฉพาะข้อความที่มีปัญหา</li><li>แท็บ <b>บทสนทนา / ฉาก</b> แบ่งตามแผนที่ และ event ในแผนที่ (กด ▶ เพื่อดู event ย่อย) รวมถึงเหตุการณ์ส่วนกลางและฉากต่อสู้</li>
     <li>แท็บ <b>ข้อความอื่นๆ</b> แบ่งเป็นหมวด ตัวละคร อาชีพ สกิล ไอเท็ม อาวุธ ชุดเกราะ ศัตรู สถานะ ระบบ/เมนู ปลั๊กอิน</li>
     <li>พิมพ์คำแปลในช่องขวา บันทึกอัตโนมัติ · <code>Ctrl+Enter</code> หรือ <code>Alt+↓</code> ไปช่องถัดไป · ปุ่ม → คัดลอกต้นฉบับ</li>
     <li>ข้อความในกรอบสีม่วงคือโค้ดควบคุม ห้ามแปล (เช่น <code>\\C[2]</code> สี, <code>\\N[1]</code> ชื่อตัวละคร) ต้องคงไว้ในคำแปล ถ้าหายจะมีคำเตือนสีแดง</li>
@@ -1580,6 +1765,7 @@ function bindStatic() {
   $("#btnTrView").onclick = () => openTranslate("view");
   $("#btnGRest").onclick = openGoogleRest;
   $("#btnGloss").onclick = openGlossary;
+  $("#btnCheck").onclick = () => openCheck();
   $$(".tab").forEach((b) => (b.onclick = () => {
     setTab(b.dataset.tab);
     const g = S.proj.groups.find((x) => (S.tab === "dialog" ? x.kind !== "other" : x.kind === "other"));
