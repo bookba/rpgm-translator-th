@@ -212,6 +212,70 @@ def restore_codes(orig: str, tr: str) -> tuple[str, list[str]]:
     return tr, missing
 
 
+# ---------------------------------------------------------------- ตรวจ/ซ่อมคำแปล (🩺 ตรวจคำแปล)
+# บรรทัดขยะที่ AI ชอบติดมา: หัว <<<12>>>, ``` ของ code block
+JUNK_LINE_RE = re.compile(r"^\s*(?:<<<\s*\d*[^>\n]*>{0,3}|>>>|```[\w-]*)\s*$", re.M)
+# \ ที่ไม่ได้เป็นโค้ดเกม (เช่น "\ " หรือ "\ก") เกมจะกลืน \ ทิ้ง/อาจกินตัวถัดไป
+STRAY_BSL_RE = re.compile(r"(?<!\\)\\(?![A-Za-z{}$.|!><^\\])")
+
+
+def _edge_codes(orig: str) -> tuple[list[str], list[str]]:
+    """โค้ดที่อยู่ติดหัวข้อความ (เช่น \\C[2] ก่อนคำแรก) และท้ายข้อความ (\\C[0] \\! \\| ปิดท้าย)"""
+    head, tail = [], []
+    pos = 0
+    for m in GAME_CODE_RE.finditer(orig):
+        if orig[pos:m.start()].strip():
+            break
+        head.append(m.group(0))
+        pos = m.end()
+    if pos >= len(orig.rstrip()):  # ทั้งข้อความมีแต่โค้ด
+        return head, []
+    end = len(orig.rstrip())
+    for m in reversed(list(GAME_CODE_RE.finditer(orig))):
+        if orig[m.end():end].strip() or m.start() < pos:
+            break
+        tail.insert(0, m.group(0))
+        end = m.start()
+    return head, tail
+
+
+def auto_fix(orig: str, tr: str, terms: "Terms | None" = None, kind: str = "msg") -> tuple[str, list[str]]:
+    """ซ่อมคำแปลเท่าที่ทำได้โดยไม่ต้องแปลใหม่ คืน (คำแปลใหม่, โค้ดที่ยังหาย)
+    1) ⟦n⟧ -> โค้ดเกม, โค้ดที่ AI ทำเพี้ยน (＼N[1], N[1], \\N［1］) -> ของเดิม
+    2) ⟦คำในสมุดคำ⟧ -> คำไทย  3) ลบบรรทัดขยะ <<<12>>> / ```
+    4) โค้ดที่หายซึ่งในต้นฉบับอยู่หัว/ท้ายข้อความ -> ใส่กลับหัว/ท้าย  5) ลบ \\ ที่ไม่ใช่โค้ด"""
+    if not tr:
+        return tr, []
+    new = tr
+    if JUNK_LINE_RE.search(new):
+        cleaned = re.sub(r"\n{2,}", "\n", JUNK_LINE_RE.sub("", new)).strip("\n")
+        if cleaned.strip():
+            new = cleaned
+    new, missing = restore_codes(orig, new)
+    if terms:
+        new, _ = terms.fix(orig, new)
+    # ⟦n⟧ ที่เกินจำนวนโค้ดของต้นฉบับ = ขยะ
+    new = CODE_PH_RE.sub("", new) if not GAME_CODE_RE.search(orig) else new
+    if missing:
+        head, tail = _edge_codes(orig)
+        h, t = list(head), list(tail)
+        pre, post, still = "", "", []
+        for c in missing:
+            if c in h:
+                h.remove(c)
+                pre += c
+            elif c in t:
+                t.remove(c)
+                post += c
+            else:
+                still.append(c)
+        if pre or post:  # missing เรียงตามต้นฉบับอยู่แล้ว
+            new, missing = restore_codes(orig, pre + new + post)
+    if kind not in ("script", "js"):
+        new = STRAY_BSL_RE.sub("", new)
+    return new, missing
+
+
 HEADER_RE = re.compile(r"^\s*<<<\s*(\d+)\s*(?:\|[^>\n]*)?>>>[ \t]*(.*)$")
 PARTIAL_HEADER_RE = re.compile(r"^\s*<<<\s*\d*\s*(?:\|[^>\n]*)?>{0,2}\s*$")
 
@@ -256,6 +320,7 @@ class Project:
         self.title = ""
         self.glossary: list[list[str]] = []  # [ต้นฉบับ, ไทย, หมายเหตุ] ชื่อตัวละคร/คำเฉพาะ
         self.fit_user: dict = {}  # ตั้งค่าจัดข้อความให้พอดีกล่อง (ปรับเอง)
+        self.check_ok: dict[str, str] = {}  # key -> คำแปลที่ผู้ใช้กด "ไม่เป็นไร" ใน 🩺 ตรวจคำแปล
         self.load_errors: list[str] = []
         self._extract()
         self._load()
@@ -448,6 +513,7 @@ class Project:
                     pdata = json.load(f)
                 self.glossary = [list(g)[:3] + [""] * (3 - len(g)) for g in pdata.get("glossary", []) if g and g[0]]
                 self.fit_user = pdata.get("fit") or {}
+                self.check_ok = {k: v for k, v in (pdata.get("check_ok") or {}).items() if isinstance(v, str)}
                 stale = []
                 for key, (orig, tr) in pdata.get("tr", {}).items():
                     if tr:
@@ -527,11 +593,28 @@ class Project:
         with self.lock:
             out = {"version": PROJECT_VERSION, "game": self.title, "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
                    "glossary": self.glossary, "fit": self.fit_user,
+                   "check_ok": {k: v for k, v in self.check_ok.items() if self.tr.get(k) == v},
                    "tr": {k: [self.by_key[k]["text"], v] for k, v in self.tr.items() if k in self.by_key and v}}
             tmp = self.project_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(out, f, ensure_ascii=False, indent=0)
             os.replace(tmp, self.project_path)
+
+    def check_ok_ids(self) -> list[int]:
+        """ข้อความที่ผู้ใช้บอกว่าคำเตือนไม่เป็นไร (ถ้าคำแปลเปลี่ยนหลังจากนั้น จะเตือนใหม่)"""
+        return [self.by_key[k]["id"] for k, v in self.check_ok.items() if k in self.by_key and self.tr.get(k) == v]
+
+    def set_check_ok(self, ids, on: bool = True) -> None:
+        with self.lock:
+            for i in ids:
+                i = int(i)
+                if not (0 <= i < len(self.entries)):
+                    continue
+                k = self.entries[i]["key"]
+                if on and self.tr.get(k):
+                    self.check_ok[k] = self.tr[k]
+                else:
+                    self.check_ok.pop(k, None)
 
     def set_tr(self, changes: dict) -> int:
         """changes: {id: คำแปล}"""
@@ -558,6 +641,7 @@ class Project:
             "already_thai": getattr(self, "already_thai", 0),
             "no_words": getattr(self, "no_words", 0),
             "glossary": self.glossary,
+            "check_ok": self.check_ok_ids(),
             "fit": self.fit_cfg(), "fit_widths": fit.width_table(),
             "entries": [{"id": e["id"], "g": e["group"], "t": e["t"], "s": e.get("sub", ""), "l": e["label"],
                          "sp": e["speaker"], "c": e["ctx"], "o": e["text"], "tr": self.tr.get(e["key"], ""),

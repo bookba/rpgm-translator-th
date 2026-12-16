@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 IS_WIN = os.name == "nt"
 
 STATE = {
@@ -721,6 +721,31 @@ class Handler(BaseHTTPRequestHandler):
             n = p.set_tr(b.get("changes") or {})
             p.save()
             return {"saved": n}
+        if path == "/api/check_ok":
+            p.set_check_ok(b.get("ids") or [], bool(b.get("on", True)))
+            p.save()
+            return {"check_ok": p.check_ok_ids()}
+        if path == "/api/autofix":
+            # 🩺 ตรวจคำแปล > ซ่อมอัตโนมัติ: ใส่โค้ดเกมกลับ ลบขยะ ใช้คำในสมุดคำ
+            terms = p.terms()
+            changes, still = {}, []
+            with p.lock:
+                for i in b.get("ids") or []:
+                    i = int(i)
+                    if not (0 <= i < len(p.entries)):
+                        continue
+                    e = p.entries[i]
+                    tr = p.tr.get(e["key"], "")
+                    if not tr:
+                        continue
+                    new, miss = core.auto_fix(e["text"], tr, terms, e["t"])
+                    if new != tr and new.strip():
+                        changes[i] = new
+                    if miss:
+                        still.append(i)
+                p.set_tr(changes)
+                p.save()
+            return {"changed": {str(k): v for k, v in changes.items()}, "still": still}
         if path == "/api/export":
             ids = b.get("ids")
             ents = p.select(ids, bool(b.get("only_untranslated")))
