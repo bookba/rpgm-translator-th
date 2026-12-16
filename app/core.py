@@ -79,6 +79,102 @@ def mask_codes(text: str) -> str:
     return GAME_CODE_RE.sub(rep, text)
 
 
+# คำที่ผู้ใช้กำหนดคำแปลเอง (สมุดคำ 📖) ตอนส่งให้ AI แทนด้วย ⟦คำไทย⟧ ให้คงไว้ทั้งก้อน
+# รับแบบที่ AI เขียนวงเล็บเพี้ยนด้วย 〚..〛 [[..]]
+TERM_PH_RE = re.compile(r"(?:⟦|〚|\[\[)\s*([^\d\s⟧〛\]][^⟧〛\]\n]{0,60}?)\s*(?:⟧|〛|\]\])")
+
+
+def _is_ascii(s: str) -> bool:
+    return all(" " <= ch <= "~" for ch in s)
+
+
+def _term_pat(o: str) -> str:
+    """อังกฤษ/ตัวเลข: ไม่สนตัวพิมพ์เล็กใหญ่ และต้องเป็นทั้งคำ (obama ไม่ไปโดน obamacare)"""
+    p = re.escape(o)
+    if not _is_ascii(o):
+        return p
+    if o[0].isalnum():
+        p = r"(?<![A-Za-z0-9])" + p
+    if o[-1].isalnum():
+        p += r"(?![A-Za-z0-9])"
+    return "(?i:" + p + ")"
+
+
+class Terms:
+    """คำที่กำหนดคำแปลเอง: หาในต้นฉบับ, ซ่อนก่อนส่งให้เครื่องแปล, บังคับคำแปลให้ตรง"""
+
+    def __init__(self, pairs):
+        self.pairs = sorted([(o, t) for o, t in pairs if o and t], key=lambda x: -len(x[0]))
+        self.th = {self._k(o): t for o, t in self.pairs}
+        self.th_set = {t for _, t in self.pairs}
+        self.re = re.compile("|".join(_term_pat(o) for o, _ in self.pairs)) if self.pairs else None
+
+    @staticmethod
+    def _k(o: str) -> str:
+        return o.lower() if _is_ascii(o) else o
+
+    def __bool__(self):
+        return bool(self.pairs)
+
+    def find(self, text: str) -> list[tuple[str, str]]:
+        """คำที่อยู่ในข้อความ [(ต้นฉบับ, ไทย)] ไม่ซ้ำ"""
+        if not self.re or not text:
+            return []
+        out = {}
+        for m in self.re.finditer(text):
+            k = self._k(m.group(0))
+            o = next((o for o, _ in self.pairs if self._k(o) == k), m.group(0))
+            out.setdefault(o, self.th[k])
+        return list(out.items())
+
+    def mask(self, text: str) -> str:
+        """オバマが来た -> ⟦โอบามา⟧が来た (AI เห็นความหมาย แต่ต้องคงไว้ทั้งก้อน)"""
+        if not self.re or not text:
+            return text
+        return self.re.sub(lambda m: "⟦" + self.th[self._k(m.group(0))] + "⟧", text)
+
+    def fill(self, text: str) -> str | None:
+        """ข้อความที่มีแต่คำที่กำหนดไว้ (+โค้ด/เครื่องหมาย) แปลได้เลยไม่ต้องส่งเครื่องแปล"""
+        if not self.re or not text or not self.re.search(text):
+            return None
+        rest = GAME_CODE_RE.sub("", self.re.sub("", text))
+        if re.search(r"[^\W\d_]", rest):
+            return None
+        return self.re.sub(lambda m: self.th[self._k(m.group(0))], text)
+
+    def fix(self, orig: str, tr: str, old: dict | None = None) -> tuple[str, list[tuple[str, str]]]:
+        """บังคับคำแปลของคำที่กำหนดไว้: ถอด ⟦..⟧, เปลี่ยนคำแปลเก่า (old {ต้นฉบับ: ไทยเดิม}) เป็นคำใหม่,
+        คำต้นฉบับที่ AI ปล่อยไว้ไม่แปล -> คำไทย  คืน (คำแปล, คำที่ยังไม่ตรง)"""
+        if not tr:
+            return tr, []
+
+        def unbr(m):
+            s = m.group(1).strip()
+            if s in self.th_set:
+                return s
+            if self._k(s) in self.th:
+                return self.th[self._k(s)]
+            return m.group(0)
+        tr = TERM_PH_RE.sub(unbr, tr)
+        miss = []
+        for o, t in self.find(orig):
+            if t in tr:
+                continue
+            ot = (old or {}).get(o)
+            if ot and ot != t and ot in tr:
+                tr = tr.replace(ot, t)
+                continue
+            # คำต้นฉบับ (หรือคำอื่นในสมุดที่แปลเหมือนกัน เช่น オバマ/Obama) ค้างอยู่ในคำแปล -> คำไทย
+            hit = False
+            for o2, t2 in self.pairs:
+                if t2 == t and re.search(_term_pat(o2), tr):
+                    tr = re.sub(_term_pat(o2), lambda _m: t, tr)
+                    hit = True
+            if not hit:
+                miss.append((o, t))
+        return tr, miss
+
+
 def code_key(c: str) -> str:
     # \n[1] กับ \N[1] ในเกมใช้แทนกันได้ (RPG Maker ไม่สนตัวพิมพ์เล็ก/ใหญ่)
     return c.lower() if c.startswith("\\") else c
@@ -495,6 +591,51 @@ class Project:
                 out.setdefault(e["text"], self.tr[e["key"]])
         return sorted(out.items(), key=lambda x: -len(x[0]))
 
+    def terms(self) -> Terms:
+        return Terms(self.glossary_pairs())
+
+    def enforce_terms(self, old: dict | None = None, ids=None) -> tuple[dict, list[int]]:
+        """ใช้คำที่กำหนดไว้กับคำแปลที่มีอยู่ทั้งเกม: เติมข้อความที่มีแต่คำนั้น, แก้คำแปลเก่าเป็นคำใหม่,
+        คำต้นฉบับที่ค้างอยู่ในคำแปล -> คำไทย  คืน (การเปลี่ยนแปลง {id: คำแปล}, id ที่ยังไม่ตรงต้องแปลใหม่)"""
+        terms = self.terms()
+        changes, miss = {}, []
+        if not terms:
+            return changes, miss
+        ents = self.entries if ids is None else [self.entries[i] for i in ids if 0 <= i < len(self.entries)]
+        for e in ents:
+            if not terms.re.search(e["text"]):
+                continue
+            tr = self.tr.get(e["key"], "")
+            if not tr:
+                f = terms.fill(e["text"])
+                if f is not None:
+                    changes[e["id"]] = f
+                continue
+            new, m = terms.fix(e["text"], tr, old)
+            if new != tr:
+                changes[e["id"]] = new
+            if m:
+                miss.append(e["id"])
+        return changes, miss
+
+    def term_stats(self) -> dict:
+        """ต่อคำ: ใช้กี่ข้อความ, คำแปลที่ยังไม่ตรงกี่ข้อความ"""
+        terms = self.terms()
+        st = {}
+        if not terms:
+            return st
+        for e in self.entries:
+            found = terms.find(e["text"])
+            if not found:
+                continue
+            tr = self.tr.get(e["key"], "")
+            for o, t in found:
+                d = st.setdefault(o, {"n": 0, "miss": []})
+                d["n"] += 1
+                if tr and t not in tr:
+                    d["miss"].append(e["id"])
+        return st
+
     def glossary_candidates(self) -> list[dict]:
         """เดาชื่อตัวละครจากเกม: ชื่อในฐานข้อมูลตัวละคร ชื่อผู้พูด (MZ) และ 【ชื่อ】 / ชื่อ「 ในบทพูด"""
         found: dict[str, dict] = {}
@@ -550,10 +691,14 @@ class Project:
                 w.writerow([e["id"], self._ctx_line(e), e["text"], self.tr.get(e["key"], "")])
             return buf.getvalue()
         out = []
+        terms = self.terms()
         for e in ents:
             text = self.tr.get(e["key"]) if with_tr and self.tr.get(e["key"]) else e["text"]
-            if mask and text == e["text"]:
-                text = mask_codes(text)
+            if text == e["text"]:
+                # คำที่กำหนดคำแปลเอง -> ⟦คำไทย⟧ ให้ AI คงไว้ (Import ถอดวงเล็บให้เอง)
+                text = terms.mask(text)
+                if mask:
+                    text = mask_codes(text)
             sp = e["speaker"].strip("[]").rsplit(" ", 1)[0] if speaker and e["speaker"] else ""
             sp = re.sub(r"[<>|\n]", "", sp).strip()
             out.append(f"<<<{e['id']}|{sp}>>>" if sp else f"<<<{e['id']}>>>")
@@ -616,6 +761,8 @@ class Project:
         changed = {}
         skipped_same = 0
         code_lost: list[int] = []
+        term_miss: list[int] = []
+        terms = self.terms()
         for i, tr in pairs.items():
             if not (0 <= i < len(self.entries)):
                 continue
@@ -627,6 +774,9 @@ class Project:
             tr, lost = restore_codes(e["text"], tr)
             if lost:
                 code_lost.append(i)
+            tr, tm = terms.fix(e["text"], tr)
+            if tm:
+                term_miss.append(i)
             if tr == e["text"]:
                 skipped_same += 1
                 continue
@@ -636,6 +786,7 @@ class Project:
         return {"count": len(changed), "found": len(pairs), "same": skipped_same, "cut_off": cut_off,
                 "ids": sorted(pairs),
                 "code_lost": [i for i in code_lost if i in changed],
+                "term_miss": [i for i in term_miss if i in changed],
                 "changed": {str(k): v for k, v in changed.items()}}
 
     def import_texts_folder(self, d: str) -> dict:

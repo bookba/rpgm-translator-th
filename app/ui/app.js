@@ -500,7 +500,7 @@ function rowEl(e) {
       ${e.sp ? `<span class="chip" style="background:${speakerColor(e.sp.replace(/ \d+\]$/, ''))}" title="${esc(e.sp)}">${esc(e.sp)}</span>` : ""}
       ${tt && e.t !== "msg" ? `<span><span class="chip t ${e.t}">${tt}</span></span>` : ""}
       ${lbl ? `<span class="lbl" title="${esc(lbl)}">${esc(lbl)}</span>` : ""}
-      <button class="btn small gone" title="แปลข้อความนี้ด้วย Google (ใช้ชื่อจากสมุดชื่อตัวละคร)">🌐 Google</button>
+      <button class="btn small gone" title="แปลข้อความนี้ด้วย Google (ใช้คำจากสมุดคำ 📖)">🌐 Google</button>
     </div>
     <div class="orig">${hlCodes(e.o)}<button class="btn small copy" title="คัดลอกต้นฉบับไปช่องคำแปล">→</button>${sameCount(e) > 1 ? `<button class="btn small same" title="ใช้คำแปลในช่องนี้กับทุกข้อความที่ต้นฉบับเหมือนกันทุกตัวอักษร (ถ้าช่องคำแปลว่าง = ใช้ต้นฉบับ ไม่ต้องแปล)">≡ ทั้งหมด ${sameCount(e)}</button>` : ""}</div>
     <div class="trcell"><textarea rows="1" spellcheck="false" placeholder="พิมพ์คำแปล...">${esc(e.tr || "")}</textarea><div class="warns"></div></div>`;
@@ -557,7 +557,8 @@ function warnings(e) {
     }
   }
   for (const [o, t] of S.glossWarn || []) {
-    if (e.o.includes(o) && !tr.includes(t)) { w.push(["", `ชื่อ ${o} ควรเขียนว่า "${t}" (สมุดชื่อตัวละคร)`]); break; }
+    o.lastIndex = 0;
+    if (o.test(e.o) && !tr.includes(t)) { w.push(["", `คำว่า ${o.src} ต้องแปลว่า "${t}" (สมุดคำ 📖)`]); break; }
   }
   if (e.t === "script" && /["'`]/.test(tr)) w.push(["", "มีเครื่องหมายคำพูดในสคริปต์ (โปรแกรมจะใส่ \\ ให้)"]);
   return w;
@@ -746,12 +747,14 @@ function scopeOptions(def = "view") {
     ["dialog", `บทสนทนาทั้งหมด (${S.entries.filter((e) => S.groups[e.g].kind !== "other").length})`],
     ["other", `ข้อความอื่นๆ ทั้งหมด (${S.entries.filter((e) => S.groups[e.g].kind === "other").length})`],
     ["all", `ทั้งเกม (${S.entries.length})`],
+    ...(S.glossMiss && S.glossMiss.length ? [["gloss", `ข้อความที่ยังไม่ได้ใช้คำในสมุดคำ 📖 (${S.glossMiss.length})`]] : []),
   ];
   return opts.map(([k, t]) => `<label><input type="radio" name="scope" value="${k}" ${k === def ? "checked" : ""}> ${esc(t)}</label>`).join("");
 }
 function scopeIds(scope) {
   let list;
   if (scope === "checked") return checkedIds();
+  if (scope === "gloss") return [...(S.glossMiss || [])];
   if (scope === "view") list = currentEntries();
   else if (scope === "group") list = S.byGroup[S.view.gid];
   else if (scope === "dialog") list = S.entries.filter((e) => S.groups[e.g].kind !== "other");
@@ -916,7 +919,11 @@ function afterImport(r) {
     $$("#segFilter button").forEach((x) => x.classList.toggle("active", x.dataset.f === "warn"));
     renderList();
   }
-  toast(msg, r.count ? ((r.code_lost && r.code_lost.length) || r.cut_off || missing.length ? "err" : "ok") : "err", 12000);
+  if (r.term_miss && r.term_miss.length) {
+    msg += `\n⚠ ${r.term_miss.length} รายการ AI ไม่ได้ใช้คำที่กำหนดไว้ในสมุดคำ 📖 (ดูได้ที่ตัวกรอง "มีคำเตือน" หรือเปิด 📖 > แปลใหม่)`;
+    S.glossMiss = [...new Set([...(S.glossMiss || []), ...r.term_miss])];
+  }
+  toast(msg, r.count ? ((r.code_lost && r.code_lost.length) || (r.term_miss && r.term_miss.length) || r.cut_off || missing.length ? "err" : "ok") : "err", 12000);
 }
 function applyChanged(changed) {
   for (const [id, tr] of Object.entries(changed)) {
@@ -990,7 +997,7 @@ async function openTranslate(defScope) {
     </div>
     <div class="field"><label class="h">ข้อความที่จะแปล</label><div class="opts" style="flex-direction:column">${scopeOptions(def)}</div>
       <div class="muted small">💡 ติ๊กช่องหน้าชื่อฉาก/หมวดในแถบซ้ายเพื่อเลือกหลายฉาก</div></div>
-    <div class="field opts"><label><input type="checkbox" id="gOver"> แปลทับข้อความที่แปลไว้แล้ว</label></div>
+    <div class="field opts"><label><input type="checkbox" id="gOver" ${def === "gloss" ? "checked" : ""}> แปลทับข้อความที่แปลไว้แล้ว</label></div>
     <div class="muted" id="estInfo"></div>`,
     `<button class="btn primary" id="gGo">▶ เริ่มแปล</button>`);
   const eng = () => $("input[name=eng]:checked", body).value;
@@ -1330,10 +1337,11 @@ function openHelp() {
     <li><b>🖥️ AI ในเครื่อง / AI ฟรี</b>: Ollama, LM Studio (ฟรี รันบนการ์ดจอเครื่องนี้) หรือ Gemini, Groq (ฟรีรายวัน ใช้ key ของตัวเอง) วิธีตั้งค่าอยู่ในหน้าต่างแปลอัตโนมัติ เลือกผู้ให้บริการแล้วกด 📋 ดึงรายชื่อโมเดล > ทดสอบ</li>
     <li>Claude ต้องใส่ API key (console.anthropic.com) คิดเงินตามใช้ มีประมาณราคาให้ก่อนเริ่ม</li>
     <li>ถ้าแปลไม่ได้ จะมีรายงานว่าฉากไหน ข้อความไหน เพราะอะไร กด "ไปดู" ได้ (ดูย้อนหลังที่ ⋯ > รายงานปัญหา)</li></ul>
-    <h3>3.6 สมุดชื่อตัวละคร 📖</h3>
-    <ul><li>กด <b>📖 ชื่อตัวละคร</b> ใส่ชื่อต้นฉบับกับชื่อภาษาไทยที่ต้องการ (มีรายชื่อที่โปรแกรมเดาจากเกมให้กดเพิ่มได้เลย)</li>
-    <li>Google และ Claude จะใช้ชื่อเหล่านี้ทุกครั้ง · Export ให้ AI จะแนบรายชื่อไปด้วย · หมวดตัวละครจะเปลี่ยนตาม</li>
-    <li>ถ้าพิมพ์เองแล้วเขียนชื่อไม่ตรง จะมีคำเตือนสีเหลือง (ใช้ตัวกรอง "มีคำเตือน" หาได้)</li></ul>
+    <h3>3.6 สมุดคำ 📖 (ชื่อ / คำที่ไม่อยากให้ AI แปล)</h3>
+    <ul><li>กด <b>📖 สมุดคำ</b> ใส่คำต้นฉบับกับคำแปลที่ต้องการ เช่น <code>obama = โอบามา</code> หรือชื่อตัวละคร (มีรายชื่อที่โปรแกรมเดาจากเกมให้กดเพิ่มได้เลย)</li>
+    <li>คำเหล่านี้ <b>ไม่ถูกส่งให้ AI / Google แปล</b>: โปรแกรมเปลี่ยนเป็น ⟦คำแปลของคุณ⟧ ก่อนส่ง แล้วถอดวงเล็บออกให้เอง (ทั้งแปลอัตโนมัติ และ Export/Import กับแชท AI) · ช่องที่มีแต่คำนั้น (เช่นช่องชื่อ) ใส่คำแปลให้เลย</li>
+    <li>กดบันทึกแล้วใช้กับทั้งเกม: คำแปลเก่าของคำนั้นถูกเปลี่ยนเป็นคำใหม่ให้ทุกข้อความ · ข้อความที่แก้เองไม่ได้ จะมีปุ่ม 🔁 แปลใหม่เฉพาะข้อความเหล่านั้น</li>
+    <li>ถ้าพิมพ์เองแล้วไม่ตรงกับสมุดคำ จะมีคำเตือนสีเหลือง (ใช้ตัวกรอง "มีคำเตือน" หาได้)</li></ul>
     <h3>4. ใส่คำแปลลงเกม</h3>
     <p>กด <b>💾 ใส่คำแปลลงเกม</b> ไฟล์ต้นฉบับสำรองเป็น .bak เสมอ แล้วกด <b>▶ เล่น</b> เพื่อทดสอบ
     เกมที่แตกไฟล์จาก .exe โปรแกรมจะสร้างโฟลเดอร์ <code>ชื่อเกม_TH</code> ที่เปิดเล่นได้ให้</p>
@@ -1364,7 +1372,7 @@ function openGoogleRest() {
     <div class="field"><label class="h">แปลที่เหลือใน</label><div class="opts" style="flex-direction:column">
     ${opts.map(([k, t, ids]) => `<label><input type="radio" name="grs" value="${k}" ${k === def ? "checked" : ""} ${ids.length ? "" : "disabled"}> ${esc(t)} — <b>เหลือ ${ids.length.toLocaleString()} ข้อความ</b></label>`).join("")}
     </div></div>
-    <div class="muted small">ชื่อตัวละครใช้ตามสมุดชื่อตัวละคร 📖 (${(S.glossary || []).filter((g) => g[1]).length} ชื่อ)</div>`,
+    <div class="muted small">คำในสมุดคำ 📖 ใช้คำแปลของคุณเสมอ (${(S.glossary || []).filter((g) => g[1]).length} คำ)</div>`,
     `<button class="btn primary" id="grGo">▶ เริ่มแปลด้วย Google</button>`);
   $("#grGo").onclick = async () => {
     const k = $("input[name=grs]:checked", body);
@@ -1379,14 +1387,25 @@ function openGoogleRest() {
 }
 
 // ------------------------------------------------------------------ สมุดชื่อตัวละคร
+// คำอังกฤษ/ตัวเลข: ไม่สนตัวพิมพ์เล็กใหญ่ และต้องเป็นทั้งคำ (obama ไม่ไปโดน obamacare) ตรงกับ core.Terms
+function termRe(o) {
+  const esc2 = o.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let r;
+  if (/^[\x20-\x7e]+$/.test(o)) {
+    r = new RegExp((/^[A-Za-z0-9]/.test(o) ? "(?<![A-Za-z0-9])" : "") + esc2 + (/[A-Za-z0-9]$/.test(o) ? "(?![A-Za-z0-9])" : ""), "i");
+  } else r = new RegExp(esc2);
+  r.src = o;
+  return r;
+}
 function setGlossary(items) {
   S.glossary = items;
-  S.glossWarn = items.filter((g) => g[0] && g[1] && g[0].length >= 2).map((g) => [g[0], g[1]]).sort((a, b) => b[0].length - a[0].length);
+  S.glossWarn = items.filter((g) => g[0] && g[1]).sort((a, b) => b[0].length - a[0].length).map((g) => [termRe(g[0]), g[1]]);
 }
 function glossPrompt(text) {
-  const used = (S.glossary || []).filter((g) => g[1] && text.includes(g[0]));
+  const used = (S.glossary || []).filter((g) => g[1] && text.includes("⟦" + g[1] + "⟧"));
   if (!used.length) return "";
-  return "6. ชื่อตัวละคร/คำเฉพาะ ให้แปลตามนี้เสมอ:\n" + used.map((g) => `   ${g[0]} = ${g[1]}` + (g[2] ? ` (${g[2]})` : "")).join("\n") + "\n";
+  return "6. คำในวงเล็บ ⟦...⟧ ที่เป็นภาษาไทย เช่น ⟦" + used[0][1] + "⟧ คือคำที่ผู้ใช้แปลไว้แล้ว ให้ใส่ไว้ในประโยคแปลทั้งก้อนพร้อมวงเล็บ ห้ามแก้คำข้างใน ห้ามแปลใหม่ ห้ามลบ\n"
+    + used.map((g) => `   ⟦${g[1]}⟧ = ${g[0]}` + (g[2] ? ` (${g[2]})` : "")).join("\n") + "\n";
 }
 async function openGlossary() {
   await flushSave();
@@ -1394,15 +1413,21 @@ async function openGlossary() {
   try { r = await api("/api/glossary", {}); } catch (e) { toast(e.message, "err"); return; }
   let items = r.glossary.map((g) => [...g]);
   let cands = r.candidates;
-  const body = modal("📖 สมุดชื่อตัวละคร", `
-    <p class="muted small" style="margin-top:0">ชื่อที่ใส่ไว้ที่นี่ Google / Claude จะใช้ทุกครั้ง, Export ให้ AI จะแนบไปด้วย, ชื่อในหมวดตัวละครจะเปลี่ยนตาม
-    และถ้าพิมพ์เองแล้วชื่อไม่ตรง จะมีคำเตือน</p>
+  let stats = r.stats || {};
+  const missAll = () => [...new Set(Object.values(stats).flatMap((d) => d.miss))];
+  S.glossMiss = missAll();
+  const body = modal("📖 สมุดคำ (ชื่อ / คำที่แปลเอง)", `
+    <p class="muted small" style="margin-top:0">คำที่ใส่ไว้ที่นี่ <b>จะไม่ให้ AI / Google แปล</b> แต่ใช้คำแปลของคุณแทนทั้งเกม (ชื่อตัวละคร หรือคำอะไรก็ได้ เช่น obama = โอบามา)
+    · ตอนแปลอัตโนมัติและ Export ให้ AI โปรแกรมล็อกคำนี้ไว้แล้วใส่คำแปลของคุณกลับให้เอง
+    · กดบันทึกแล้ว คำแปลที่มีอยู่แล้วทั้งเกมจะถูกแก้ให้ตรงด้วย (เช่นเปลี่ยนคำแปลเก่าเป็นคำใหม่)
+    · คำภาษาอังกฤษไม่สนตัวพิมพ์เล็ก/ใหญ่ (Obama, OBAMA ก็นับ)</p>
     <div class="gl-wrap">
       <div class="gl-col">
-        <div class="gl-head"><b>ชื่อที่จำไว้</b> <span class="muted small" id="glCount"></span>
+        <div class="gl-head"><b>คำที่กำหนดไว้</b> <span class="muted small" id="glCount"></span>
           <input id="glFilter" placeholder="ค้นหา..." spellcheck="false"></div>
-        <table class="gl"><thead><tr><th>ต้นฉบับ</th><th>ภาษาไทย</th><th>หมายเหตุ</th><th></th></tr></thead><tbody id="glBody"></tbody></table>
-        <button class="btn small" id="glAdd">＋ เพิ่มชื่อ</button>
+        <table class="gl"><thead><tr><th>ต้นฉบับ</th><th>คำแปลของคุณ</th><th>หมายเหตุ</th><th>ในเกม</th><th></th></tr></thead><tbody id="glBody"></tbody></table>
+        <button class="btn small" id="glAdd">＋ เพิ่มคำ</button>
+        <div id="glMiss" class="small" style="margin-top:8px"></div>
       </div>
       <div class="gl-col">
         <div class="gl-head"><b>ชื่อที่พบในเกม</b> <span class="muted small">(กด ＋ เพื่อเพิ่ม)</span>
@@ -1417,9 +1442,15 @@ async function openGlossary() {
       <td><input class="gl-o" value="${esc(g[0])}" spellcheck="false"></td>
       <td><input class="gl-t" value="${esc(g[1])}" placeholder="ชื่อภาษาไทย" spellcheck="false"></td>
       <td><input class="gl-n" value="${esc(g[2] || "")}" placeholder="เช่น นางเอก, พูดลงท้ายค่ะ" spellcheck="false"></td>
+      <td class="small" style="white-space:nowrap">${glStat(g)}</td>
       <td><button class="btn small icon gl-del" title="ลบ">✕</button></td></tr>`).join("") ||
-      `<tr><td colspan="4" class="muted small" style="padding:10px">ยังไม่มีชื่อ กด ＋ จากรายการขวา หรือ ＋ เพิ่มชื่อ</td></tr>`;
+      `<tr><td colspan="5" class="muted small" style="padding:10px">ยังไม่มีคำ กด ＋ จากรายการขวา หรือ ＋ เพิ่มคำ</td></tr>`;
+    const miss = missAll();
+    $("#glMiss").innerHTML = miss.length ? `<span class="warns">⚠ ${miss.length} ข้อความที่แปลไว้แล้วแต่ยังไม่ได้ใช้คำของคุณ (แก้อัตโนมัติไม่ได้ เพราะไม่รู้ว่าคำแปลเดิมเขียนคำนั้นว่าอะไร)</span>
+      <button class="btn small" id="glRetr">🔁 แปลใหม่ ${miss.length} ข้อความนี้</button>` : "";
     $("#glCount").textContent = `(${items.length})`;
+    const rb = $("#glRetr");
+    if (rb) rb.onclick = async () => { await saveGloss(false); openTranslate("gloss"); };
     const have = new Set(items.map((g) => g[0]));
     const cs = cands.filter((c) => !have.has(c.o));
     $("#glCands").innerHTML = cs.map((c) => `<div class="gl-cand" data-o="${esc(c.o)}">
@@ -1427,6 +1458,12 @@ async function openGlossary() {
       <span class="gl-name">${esc(c.o)}</span>${c.th ? `<span class="gl-th">= ${esc(c.th)}</span>` : ""}
       <span class="muted small">${esc(c.src)} · ${c.n} ครั้ง</span></div>`).join("") || `<div class="muted small">ไม่พบชื่อเพิ่มเติม</div>`;
   };
+  function glStat(g) {
+    const d = stats[g[0]];
+    if (!g[1]) return `<span class="muted">ยังไม่ได้ใส่คำแปล</span>`;
+    if (!d) return `<span class="muted">—</span>`;
+    return `<a href="#" class="gl-find" data-o="${esc(g[0])}" title="ค้นหาข้อความที่มีคำนี้">🔍 ${d.n} ที่</a>` + (d.miss.length ? ` <span class="warns">⚠ ไม่ตรง ${d.miss.length}</span>` : "");
+  }
   const readInputs = () => {
     for (const tr of $$("#glBody tr[data-i]")) {
       const g = items[+tr.dataset.i];
@@ -1446,6 +1483,14 @@ async function openGlossary() {
     draw();
   };
   $("#glBody").addEventListener("click", (ev) => {
+    const f = ev.target.closest(".gl-find");
+    if (f) {
+      ev.preventDefault();
+      closeModal();
+      $("#searchInput").value = f.dataset.o;
+      onSearch();
+      return;
+    }
     const d = ev.target.closest(".gl-del"); if (!d) return;
     readInputs(); items.splice(+d.closest("tr").dataset.i, 1); draw();
   });
@@ -1459,20 +1504,27 @@ async function openGlossary() {
     if (last) { const t = $(".gl-t", last); t.focus(); last.scrollIntoView({ block: "nearest" }); }
   });
   $("#glCancel").onclick = closeModal;
-  $("#glSave").onclick = async () => {
+  async function saveGloss(close) {
     readInputs();
     const clean = items.filter((g) => g[0]);
     const noTh = clean.filter((g) => !g[1]).length;
     try {
       const res = await api("/api/glossary", { items: clean });
       setGlossary(res.glossary);
+      items = res.glossary.map((g) => [...g]);
+      stats = res.stats || {};
+      S.glossMiss = res.miss || [];
       const n = Object.keys(res.changed).length;
       applyChanged(res.changed);
-      closeModal();
       renderList();
-      toast(`บันทึกสมุดชื่อแล้ว ${res.glossary.length} ชื่อ` + (n ? ` · แก้ชื่อในหมวดตัวละคร ${n} ช่อง` : "") + (noTh ? ` · ${noTh} ชื่อยังไม่มีภาษาไทย (ยังไม่ถูกใช้)` : ""), "ok", 6000);
-    } catch (e) { toast(e.message, "err"); }
-  };
+      if (close) closeModal(); else draw();
+      toast(`บันทึกสมุดคำแล้ว ${res.glossary.length} คำ` + (n ? ` · แก้คำแปลในเกมให้ตรงแล้ว ${n} ข้อความ` : "")
+        + (S.glossMiss.length ? ` · ยังไม่ตรง ${S.glossMiss.length} ข้อความ (เปิด 📖 แล้วกด 🔁 แปลใหม่)` : "")
+        + (noTh ? ` · ${noTh} คำยังไม่ได้ใส่คำแปล (ยังไม่ถูกใช้)` : ""), S.glossMiss.length ? "err" : "ok", 8000);
+      return true;
+    } catch (e) { toast(e.message, "err"); return false; }
+  }
+  $("#glSave").onclick = () => saveGloss(true);
 }
 
 // ------------------------------------------------------------------ ลากวาง

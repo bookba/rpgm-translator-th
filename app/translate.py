@@ -304,12 +304,26 @@ def split_parts(text: str, glossary: list[tuple[str, str]]):
     return [("t", s) if k == "t" and needs_translation(s) else ("k" if k != "g" else "g", s) for k, s in parts]
 
 
+def _gloss_pat(o: str) -> str:
+    """อังกฤษ/ตัวเลข: ไม่สนตัวพิมพ์เล็กใหญ่ และต้องเป็นทั้งคำ (obama ไม่ไปโดน obamacare)"""
+    p = re.escape(o)
+    if not all(" " <= ch <= "~" for ch in o):
+        return p
+    if o[0].isalnum():
+        p = r"(?<![A-Za-z0-9])" + p
+    if o[-1].isalnum():
+        p += r"(?![A-Za-z0-9])"
+    return "(?i:" + p + ")"
+
+
 def _split_glossary(s: str, glossary):
     for ja, th in glossary:
-        idx = s.find(ja)
-        if idx >= 0:
-            return (_split_glossary(s[:idx], glossary) + [("g", th)]
-                    + _split_glossary(s[idx + len(ja):], glossary))
+        if not ja or not th:
+            continue
+        m = re.search(_gloss_pat(ja), s)
+        if m:
+            return (_split_glossary(s[:m.start()], glossary) + [("g", th)]
+                    + _split_glossary(s[m.end():], glossary))
     return [("t", s)] if s else []
 
 
