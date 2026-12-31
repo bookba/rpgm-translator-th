@@ -1647,6 +1647,7 @@ function openHelp() {
     <ul><li>กด <b>📖 สมุดคำ</b> ใส่คำต้นฉบับกับคำแปลที่ต้องการ เช่น <code>obama = โอบามา</code> หรือชื่อตัวละคร (มีรายชื่อที่โปรแกรมเดาจากเกมให้กดเพิ่มได้เลย)</li>
     <li>คำเหล่านี้ <b>ไม่ถูกส่งให้ AI / Google แปล</b>: โปรแกรมเปลี่ยนเป็นรหัส ⟦W1⟧ ⟦W2⟧ ก่อนส่ง (AI ไม่เห็นคำแปลของคุณ) แล้วใส่คำแปลของคุณกลับให้เอง (ทั้งแปลอัตโนมัติ และ Export/Import กับแชท AI) · ช่องที่มีแต่คำนั้น (เช่นช่องชื่อ) ใส่คำแปลให้เลย</li>
     <li>กดบันทึกแล้วใช้กับทั้งเกม: คำแปลเก่าของคำนั้นถูกเปลี่ยนเป็นคำใหม่ให้ทุกข้อความ · ข้อความที่แก้เองไม่ได้ จะมีปุ่ม 🔁 แปลใหม่เฉพาะข้อความเหล่านั้น</li>
+    <li><b>📋 คัดลอก</b> / <b>⬇ Export เป็นไฟล์</b> ในหน้าต่างสมุดคำ = เอารายการคำออกไปใช้ที่อื่น เลือกได้ว่าเป็นข้อความ, ตาราง (Excel) หรือ JSON · ถ้าค้นหาอยู่ จะได้เฉพาะคำที่ค้นเจอ</li>
     <li>ถ้าพิมพ์เองแล้วไม่ตรงกับสมุดคำ จะมีคำเตือนสีเหลือง (ใช้ตัวกรอง "มีคำเตือน" หาได้)</li></ul>
     <h3>4. ใส่คำแปลลงเกม</h3>
     <p>กด <b>💾 ใส่คำแปลลงเกม</b> ไฟล์ต้นฉบับสำรองเป็น .bak เสมอ แล้วกด <b>▶ เล่น</b> เพื่อทดสอบ
@@ -1737,6 +1738,14 @@ async function openGlossary() {
       <div class="gl-col">
         <div class="gl-head"><b>คำที่กำหนดไว้</b> <span class="muted small" id="glCount"></span>
           <input id="glFilter" placeholder="ค้นหา..." spellcheck="false"></div>
+        <div class="gl-export small">
+          <button class="btn small" id="glCopy">📋 คัดลอก</button>
+          <button class="btn small" id="glExport">⬇ Export เป็นไฟล์...</button>
+          <select id="glFmt" title="รูปแบบ">
+            <option value="txt">ข้อความ (ต้นฉบับ = คำแปล)</option>
+            <option value="table">ตาราง (Excel / Google Sheets)</option>
+            <option value="json">JSON</option></select>
+          <label><input type="checkbox" id="glNote" checked> รวมชนิดคำ</label></div>
         <table class="gl"><thead><tr><th>ต้นฉบับ</th><th>คำแปลของคุณ</th><th>ชนิดคำ (บอก AI)</th><th>ในเกม</th><th></th></tr></thead><tbody id="glBody"></tbody></table>
         <button class="btn small" id="glAdd">＋ เพิ่มคำ</button>
         <div id="glMiss" class="small" style="margin-top:8px"></div>
@@ -1748,9 +1757,11 @@ async function openGlossary() {
       </div>
     </div>`,
     `<span class="muted small" id="glInfo" style="margin-right:auto"></span><button class="btn" id="glCancel">ยกเลิก</button><button class="btn primary" id="glSave">💾 บันทึก</button>`, true);
+  const glMatch = (g) => { const q = $("#glFilter").value.trim().toLowerCase(); return !q || g.join(" ").toLowerCase().includes(q); };
+  const shown = () => items.filter((g) => glMatch(g) && g[0]);
   const draw = () => {
-    const q = $("#glFilter").value.trim().toLowerCase();
-    $("#glBody").innerHTML = items.map((g, i) => (q && !g.join(" ").toLowerCase().includes(q)) ? "" : `<tr data-i="${i}">
+    const q = $("#glFilter").value.trim();
+    $("#glBody").innerHTML = items.map((g, i) => !glMatch(g) ? "" : `<tr data-i="${i}">
       <td><input class="gl-o" value="${esc(g[0])}" spellcheck="false"></td>
       <td><input class="gl-t" value="${esc(g[1])}" placeholder="ชื่อภาษาไทย" spellcheck="false"></td>
       <td><input class="gl-n" value="${esc(g[2] || "")}" placeholder="บอก AI ว่าคืออะไร เช่น ชื่อคน ผู้หญิง" spellcheck="false"></td>
@@ -1760,7 +1771,9 @@ async function openGlossary() {
     const miss = missAll();
     $("#glMiss").innerHTML = miss.length ? `<span class="warns">⚠ ${miss.length} ข้อความที่แปลไว้แล้วแต่ยังไม่ได้ใช้คำของคุณ (แก้อัตโนมัติไม่ได้ เพราะไม่รู้ว่าคำแปลเดิมเขียนคำนั้นว่าอะไร)</span>
       <button class="btn small" id="glRetr">🔁 แปลใหม่ ${miss.length} ข้อความนี้</button>` : "";
-    $("#glCount").textContent = `(${items.length})`;
+    const nx = shown().length;
+    $("#glCount").textContent = q ? `(${nx}/${items.length})` : `(${items.length})`;
+    $("#glCopy").textContent = q ? `📋 คัดลอก ${nx} คำที่ค้นเจอ` : "📋 คัดลอก";
     const rb = $("#glRetr");
     if (rb) rb.onclick = async () => { await saveGloss(false); openTranslate("gloss"); };
     const have = new Set(items.map((g) => g[0]));
@@ -1784,6 +1797,33 @@ async function openGlossary() {
   };
   draw();
   $("#glFilter").oninput = () => { readInputs(); draw(); };
+  // คัดลอก / Export เฉพาะคำที่แสดงอยู่ (ตามช่องค้นหา) รวมที่พิมพ์แล้วแต่ยังไม่กดบันทึก
+  const glOut = async (save_path) => {
+    readInputs();
+    const list = shown();
+    if (!list.length) { toast("ไม่มีคำให้คัดลอก / Export", "err"); return null; }
+    return api("/api/glossary_export", { items: list, fmt: $("#glFmt").value, note: $("#glNote").checked, save_path });
+  };
+  $("#glCopy").onclick = async () => {
+    try {
+      const x = await glOut(); if (!x) return;
+      await copyText(x.text);
+      toast(`คัดลอกสมุดคำแล้ว ${x.count} คำ`, "ok");
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $("#glExport").onclick = async () => {
+    try {
+      const ext = { txt: "txt", table: "csv", json: "json" }[$("#glFmt").value];
+      const def = await api("/api/export_default_path", { name: safeName(S.proj.title) + "_สมุดคำ." + ext });
+      let path = (await api("/api/pick", { kind: "save", start: def.path })).path;
+      if (!path) {
+        if (S.mode === "window" || navigator.userAgent.includes("Windows")) return;  // ผู้ใช้กดยกเลิก
+        path = def.path;
+      }
+      const x = await glOut(path); if (!x) return;
+      toast(`บันทึกสมุดคำ ${x.count} คำแล้ว: ${x.path}`, "ok", 6000);
+    } catch (e) { toast(e.message, "err"); }
+  };
   $("#glAdd").onclick = () => {
     readInputs(); $("#glFilter").value = ""; items.push(["", "", ""]); draw();
     const rows = $$("#glBody tr[data-i]"); const last = rows[rows.length - 1]; if (last) $(".gl-o", last).focus();

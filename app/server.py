@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 IS_WIN = os.name == "nt"
 
 STATE = {
@@ -873,6 +873,17 @@ class Handler(BaseHTTPRequestHandler):
                 return {"glossary": p.glossary, "changed": {str(k): v for k, v in ch2.items()},
                         "fixed": len(ch2), "miss": miss, "stats": p.term_stats()}
             return {"glossary": p.glossary, "candidates": p.glossary_candidates(), "stats": p.term_stats()}
+        if path == "/api/glossary_export":
+            # คัดลอก / บันทึกสมุดคำเป็นไฟล์ (รายการตามที่เห็นในหน้าต่าง รวมที่ยังไม่กดบันทึก)
+            fmt, fp = b.get("fmt", "txt"), b.get("save_path")
+            if fmt == "table":
+                fmt = "csv" if fp else "tsv"
+            text, n = core.glossary_text(b.get("items") or [], fmt, bool(b.get("note", True)))
+            if fp:
+                os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
+                with open(fp, "w", encoding="utf-8-sig" if fmt == "csv" else "utf-8", newline="") as f:
+                    f.write(text)
+            return {"text": text, "count": n, "path": fp}
         if path == "/api/voices":
             if "voices" in b:
                 with p.lock:
