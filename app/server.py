@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 IS_WIN = os.name == "nt"
 CONTENT_EDITION = content_check.is_edition()  # เวอร์ชันแยก (มี edition.json) ต่างจากปกติแค่ป้ายชื่อ
 
@@ -736,6 +736,14 @@ class Handler(BaseHTTPRequestHandler):
             n = p.set_tr(b.get("changes") or {}, b.get("src") or {})
             p.save()
             return {"saved": n}
+        if path == "/api/source":
+            # ✏️ แก้ต้นฉบับที่ใช้แปล (text ว่าง = คืนต้นฉบับเดิม)
+            i = int(b.get("id", -1))
+            if not (0 <= i < len(p.entries)):
+                raise ValueError("ไม่พบข้อความ")
+            r = p.set_source(i, b.get("text") or "")
+            p.save()
+            return r
         if path == "/api/history":
             i = int(b.get("id", -1))
             if not (0 <= i < len(p.entries)):
