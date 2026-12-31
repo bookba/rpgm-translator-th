@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.11.0"
+VERSION = "1.11.1"
 IS_WIN = os.name == "nt"
 
 STATE = {
@@ -767,11 +767,19 @@ class Handler(BaseHTTPRequestHandler):
             return {"changed": {str(k): v for k, v in changes.items()}, "still": still}
         if path == "/api/export":
             ids = b.get("ids")
-            ents = p.select(ids, bool(b.get("only_untranslated")))
             fmt = b.get("fmt", "txt")
+            # ชื่อ / คำที่มีในสมุดคำล้วนๆ โปรแกรมใส่คำแปลเอง ไม่ส่งไปให้ AI แปลซ้ำ
+            with p.lock:
+                filled, known = p.fill_terms(p.select(ids))
+                if filled:
+                    p.set_tr(filled, "gloss")
+                    p.save()
+            ents = p.select(ids, bool(b.get("only_untranslated")))
+            if fmt == "txt":
+                ents = [e for e in ents if e["id"] not in known]
             text = p.export_text(ents, fmt, bool(b.get("with_tr")), b.get("speaker", True),
                                  bool(b.get("mask_codes")))
-            out = {"text": text, "count": len(ents)}
+            out = {"text": text, "count": len(ents), "changed": {str(k): v for k, v in filled.items()}}
             if fmt == "txt":
                 # ชนิดของคำที่ซ่อนเป็น ⟦Wn⟧ (สำหรับคำสั่งถึง AI) ไม่มีคำแปล
                 terms = p.terms()

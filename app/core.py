@@ -1012,11 +1012,33 @@ class Project:
                     changes[e["id"]] = f
                 continue
             new, m = terms.fix(e["text"], tr, old)
+            if m:
+                # ข้อความที่มีแต่คำในสมุดคำ (เช่นช่องชื่อ) รู้คำแปลแน่นอน ใส่ให้เลย ไม่ต้องแปลใหม่
+                f = terms.fill(e["text"])
+                if f is not None:
+                    new, m = f, []
             if new != tr:
                 changes[e["id"]] = new
             if m:
                 miss.append(e["id"])
         return changes, miss
+
+    def fill_terms(self, ents) -> tuple[dict, set]:
+        """ข้อความที่มีแต่คำในสมุดคำ / ชื่อตัวละครที่แปลไว้: ไม่ต้องส่งให้ AI
+        คืน ({id: คำแปล} ของช่องที่ยังว่าง, id ทั้งหมดที่ไม่ต้องส่ง)"""
+        terms = self.terms()
+        new, skip = {}, set()
+        for e in ents:
+            f = terms.fill(e["text"])
+            if f is None:
+                continue
+            tr = self.tr.get(e["key"], "")
+            if not tr:
+                new[e["id"]] = f
+            elif any(t not in tr for _, t in terms.find(e["text"])):
+                continue  # คำแปลเดิมไม่ตรงสมุดคำ ยังต้องแก้
+            skip.add(e["id"])
+        return new, skip
 
     def term_stats(self) -> dict:
         """ต่อคำ: ใช้กี่ข้อความ, คำแปลที่ยังไม่ตรงกี่ข้อความ"""

@@ -929,6 +929,11 @@ async function openExport(defScope) {
     S.settings.maskCodes = $("#exMask").checked;
     saveSettingsLocal();
     const r = await api("/api/export", { ids: scopeIds(scope), fmt, only_untranslated: $("#exTodo").checked, mask_codes: fmt === "txt" && S.settings.maskCodes });
+    const nf = Object.keys(r.changed || {}).length;
+    if (nf) {
+      applyChanged(r.changed);
+      toast(`ใส่คำแปลจากสมุดคำ 📖 ให้แล้ว ${nf} ข้อความ (มีแต่ชื่อ / คำที่กำหนดไว้ ไม่ต้องส่งให้ AI)`, "ok", 6000);
+    }
     state.fmt = fmt;
     state.text = r.text;
     state.count = r.count;
