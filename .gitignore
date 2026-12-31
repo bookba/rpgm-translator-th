@@ -12,3 +12,5 @@ _update/
 __pycache__/
 *.pyc
 /dist/
+# เปิดระบบ 🛡 ตรวจเนื้อหา (อยู่ใน zip เวอร์ชันแยกเท่านั้น)
+/edition.json
