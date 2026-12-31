@@ -140,7 +140,8 @@ def restore(text: str, codes: list[str]) -> tuple[str, list[str]]:
 
 SYSTEM = """คุณคือนักแปลเกมมืออาชีพ แปลข้อความจากเกม (RPG Maker / Unity) เป็นภาษาไทยที่เป็นธรรมชาติ อ่านลื่นเหมือนคนไทยเขียน
 กฎ:
-- แปลทุกบรรทัดใน "lines" ตามลำดับ ตอบกลับเป็น JSON {"t": [...]} ที่มีจำนวนสตริงเท่ากับจำนวนบรรทัดพอดี ห้ามรวม ห้ามแยก ห้ามข้าม
+- แปลทุกบรรทัดใน "lines" ตอบกลับเป็น JSON {"t": [{"i": เลข i ของบรรทัดนั้น, "t": "คำแปล"}, ...]} ครบทุก i ห้ามรวม ห้ามแยก ห้ามข้าม
+- คำแปลของแต่ละ i ต้องมาจากข้อความของ i นั้นเท่านั้น ถ้าประโยคยาวต่อกันหลายบรรทัด ห้ามย้ายเนื้อหาไปไว้ที่ i อื่น
 - เครื่องหมาย ⟦0⟧ ⟦1⟧ ... คือโค้ดของเกม ต้องคงไว้ทุกตัว ในตำแหน่งที่เหมาะสม ห้ามแปลหรือลบ
 - เครื่องหมาย ⟦W1⟧ ⟦W2⟧ ... คือคำนาม (ชื่อคน ชื่อสิ่งของ สถานที่ ฯลฯ) ที่ผู้ใช้แปลเอง ให้ใส่ไว้ในประโยคทั้งก้อน ห้ามแปล ห้ามแก้ ห้ามลบ
   ใช้มันเป็นคำนามในประโยค และวางคำขยายตามไวยากรณ์ไทย เช่น "big ⟦W1⟧" -> "⟦W1⟧ตัวใหญ่"
@@ -169,6 +170,20 @@ def _parse(content: str, n: int) -> list[str]:
         data = data.get("t") or data.get("translations") or next((v for v in data.values() if isinstance(v, list)), None)
     if not isinstance(data, list):
         raise BatchError("AI ตอบกลับรูปแบบไม่ถูกต้อง")
+    if data and all(isinstance(x, dict) and "i" in x for x in data):
+        # จับคู่ด้วยเลข i ไม่ใช่ลำดับ: ถ้า AI รวม/แยก/ข้ามบรรทัด คำแปลข้ออื่นต้องไม่เลื่อนตาม
+        got: dict[int, str] = {}
+        for x in data:
+            try:
+                i = int(x["i"])
+            except (TypeError, ValueError):
+                raise BatchError("AI ตอบกลับรูปแบบไม่ถูกต้อง") from None
+            if i in got:
+                raise BatchError(f"AI ตอบกลับบรรทัด {i} ซ้ำ")
+            got[i] = str(x.get("t") or x.get("text") or "")
+        if set(got) != set(range(n)):
+            raise BatchError(f"AI ตอบกลับไม่ครบบรรทัด ({len(set(got) & set(range(n)))}/{n})")
+        return [got[i] for i in range(n)]
     out = [x if isinstance(x, str) else (x.get("t") or x.get("text") or "") if isinstance(x, dict) else str(x)
            for x in data]
     if len(out) != n:
@@ -221,14 +236,16 @@ def translate_lines(cfg: dict, items: list[dict], glossary=None, context=None, n
         raise Fatal(f"ยังไม่ได้ใส่ API key ของ {c['name']}")
     if not c["model"]:
         raise Fatal(f"ยังไม่ได้เลือกโมเดลของ {c['name']}")
+    # เลข ⟦n⟧ ไม่ซ้ำกันทั้งชุด: ถ้าโค้ดของบรรทัดหนึ่งไปโผล่อีกบรรทัด = AI ตอบเคลื่อน
+    codes: list[str] = []
     codes_per, lines = [], []
     for i, it in enumerate(items):
-        codes: list[str] = []
+        start = len(codes)
         d = {"i": i, "text": protect(it["text"], codes)}
         if it.get("who"):
             d["who"] = it["who"]
         lines.append(d)
-        codes_per.append(codes)
+        codes_per.append((start, len(codes)))
     # คำในสมุดคำถูกล็อกเป็น ⟦คำไทย⟧ / แยกออกก่อนส่งแล้ว ไม่ต้องบอกรายการคำให้ AI
     alltext = "\n".join(it["text"] for it in items)
     # glossary = [(คำในวงเล็บ, ชนิดของคำ)] เช่น ("⟦W1⟧", "ชื่อคน ผู้ชาย") บอกเฉพาะชนิด ไม่บอกคำแปล
@@ -250,10 +267,13 @@ def translate_lines(cfg: dict, items: list[dict], glossary=None, context=None, n
         raise BatchError(f"{c['name']} ปฏิเสธการแปลข้อความชุดนี้ (ตัวกรองเนื้อหา)")
     raw = _parse(content, len(items))
     out, lost = [], []
-    for s, codes in zip(raw, codes_per):
-        t, miss = restore(s.replace("\\n", "\n") if "\\n" in s and "\n" not in s else s, codes)
+    for i, (s, (a, b)) in enumerate(zip(raw, codes_per)):
+        ids = {int(x) for x in PH_RE.findall(s)}
+        if any(x < len(codes) and not a <= x < b for x in ids):
+            raise BatchError(f"AI ตอบบรรทัดเคลื่อน (โค้ดของบรรทัดอื่นมาอยู่ที่บรรทัด {i})")
+        t, _ = restore(s.replace("\\n", "\n") if "\\n" in s and "\n" not in s else s, codes)
         out.append(t)
-        lost.append(miss)
+        lost.append([codes[x] for x in range(a, b) if x not in ids])
     return out, lost
 
 

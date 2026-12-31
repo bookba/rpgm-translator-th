@@ -15,6 +15,7 @@ import time
 import fit
 import history
 import rpgmaker
+import shift
 
 PROJECT_FILE = "translation_th.rpgmtr.json"
 PROJECT_VERSION = 1
@@ -521,6 +522,8 @@ class Project:
         self.voices: dict[str, dict] = {}
         # ต้นฉบับที่ผู้ใช้แก้ ✏️ key -> {"o": ในเกม, "x": ที่แก้, "t": เวลา, "tr": คำแปลตอนที่แก้}
         self.src_edit: dict[str, dict] = {}
+        # ข้อความที่ Export ล่าสุด {เลข: แฮชของตำแหน่ง+ต้นฉบับ} ถ้าเลขเปลี่ยน (เกม/โปรแกรมอัปเดต) Import จะหาข้อที่ถูกให้
+        self.exports: dict[str, str] = {}
         self.load_errors: list[str] = []
         self._extract()
         self._load()
@@ -819,6 +822,7 @@ class Project:
                 self.fit_user = pdata.get("fit") or {}
                 self.check_ok = {k: v for k, v in (pdata.get("check_ok") or {}).items() if isinstance(v, str)}
                 self.voices = clean_voices(pdata.get("voices"))
+                self.exports = {k: v for k, v in (pdata.get("exports") or {}).items() if isinstance(v, str)}
                 self.src_edit = {k: r for k, r in (pdata.get("src_edit") or {}).items()
                                  if isinstance(r, dict) and isinstance(r.get("o"), str) and isinstance(r.get("x"), str)}
                 stale = []
@@ -944,7 +948,7 @@ class Project:
             out = {"version": PROJECT_VERSION, "game": self.title, "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
                    "glossary": self.glossary, "fit": self.fit_user,
                    "check_ok": {k: v for k, v in self.check_ok.items() if self.tr.get(k) == v},
-                   "voices": self.voices, "src_edit": self.src_edit,
+                   "voices": self.voices, "src_edit": self.src_edit, "exports": self.exports,
                    "tr": {k: [raw_text(self.by_key[k]), v] for k, v in self.tr.items() if k in self.by_key and v}}
             tmp = self.project_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -1152,8 +1156,56 @@ class Project:
             ents = [e for e in ents if not self.tr.get(e["key"])]
         return ents
 
+    # ------------------------------------------------------------ คำแปลเคลื่อน
+    def _shift_seq(self) -> list[int]:
+        """ข้อความตามลำดับเกมที่ถูกส่งแปลจริง (ข้ามชื่อในสมุดคำ/โค้ดล้วน/ไทยอยู่แล้ว ที่โปรแกรมใส่ให้เอง)"""
+        terms = self.terms()
+        return [e["id"] for e in self.entries
+                if not nothing_to_translate(e["text"]) and not already_thai(e["text"]) and terms.fill(e["text"]) is None]
+
+    def _shift_feats(self, ids, tr=None):
+        terms = self.terms()
+        th = re.compile("|".join(re.escape(t) for t in sorted(terms.th_set, key=len, reverse=True))) if terms else None
+        o, t = [], []
+        for i in ids:
+            e = self.entries[i]
+            s = (tr or {}).get(i) or self.tr.get(e["key"], "")
+            o.append(shift.feat(e["text"], (x for _, x in terms.find(e["text"]))))
+            t.append(shift.feat(s, th.findall(s) if th else ()) if s else None)
+        return o, t
+
+    def find_shift(self, ids=None, tr: dict | None = None) -> list[dict]:
+        """หาช่วงที่คำแปลน่าจะเคลื่อน  ids = ตรวจเฉพาะข้อเหล่านี้ (เรียงตามลำดับ), tr = คำแปลที่ยังไม่บันทึก
+        คืน [{"first", "last", "k", "n"}] คำแปลที่ถูกของแต่ละข้ออยู่ถัดไป k ข้อ (ลบ = อยู่ก่อนหน้า)"""
+        with self.lock:
+            seq = self._shift_seq()
+            if ids is not None:
+                want = set(ids)
+                seq = [i for i in seq if i in want]
+            o, t = self._shift_feats(seq, tr)
+        return [{"first": seq[r["a"]], "last": seq[r["b"]], "k": r["k"], "n": r["b"] - r["a"] + 1}
+                for r in shift.find(o, t)]
+
+    def shift_plan(self, runs) -> dict[int, str]:
+        """runs = [(id แรก, id สุดท้าย, k)] คืน {id: คำแปลหลังขยับ} (ยังไม่บันทึก)"""
+        seq = self._shift_seq()
+        pos = []
+        for first, last, k in runs:
+            first, last, k = int(first), int(last), int(k)
+            ix = [n for n, i in enumerate(seq) if first <= i <= last]
+            if not ix or not k:
+                raise ValueError("ช่วงข้อความไม่ถูกต้อง")
+            pos.append((ix[0], ix[-1], k))
+        new = shift.move([self.tr.get(self.entries[i]["key"], "") for i in seq], pos)
+        return {seq[n]: t for n, t in new.items()}
+
+    @staticmethod
+    def _export_sig(e: dict) -> str:
+        return sha1(e["key"] + "\n" + raw_text(e))[:12]
+
     def export_text(self, ents, fmt: str = "txt", with_tr: bool = False, speaker: bool = True,
                     mask: bool = False) -> str:
+        self.exports.update((str(e["id"]), self._export_sig(e)) for e in ents)
         if fmt == "json":
             return json.dumps([{"id": e["id"], "context": self._ctx_line(e), "original": e["text"],
                                 "translation": self.tr.get(e["key"], "")} for e in ents],
@@ -1233,6 +1285,21 @@ class Project:
                     buf.append(line)
             if cur is not None:
                 pairs[cur] = "\n".join(buf)
+        # เลขข้อเปลี่ยนไปตั้งแต่ตอน Export (เกม/โปรแกรมอัปเดต) -> หาข้อเดิมจากแฮช ไม่ใส่ผิดช่อง
+        moved = gone = 0
+        if any(self.exports.get(str(i), "") not in ("", self._export_sig(self.entries[i]))
+               if 0 <= i < len(self.entries) else str(i) in self.exports for i in pairs):
+            by_sig = {self._export_sig(e): e["id"] for e in self.entries}
+            fixed: dict[int, str] = {}
+            for i, tr in pairs.items():
+                sig = self.exports.get(str(i))
+                j = by_sig.get(sig) if sig else i
+                if j is None:
+                    gone += 1
+                    continue
+                moved += j != i
+                fixed[j] = tr
+            pairs = fixed
         changed = {}
         skipped_same = 0
         code_lost: list[int] = []
@@ -1259,7 +1326,8 @@ class Project:
         self.set_tr(changed, "import")
         self.save()
         return {"count": len(changed), "found": len(pairs), "same": skipped_same, "cut_off": cut_off,
-                "ids": sorted(pairs),
+                "ids": sorted(pairs), "moved": moved, "gone": gone,
+                "shift": self.find_shift(changed) if changed else [],
                 "code_lost": [i for i in code_lost if i in changed],
                 "term_miss": [i for i in term_miss if i in changed],
                 "changed": {str(k): v for k, v in changed.items()}}

@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 IS_WIN = os.name == "nt"
 CONTENT_EDITION = content_check.is_edition()  # เวอร์ชันแยก (มี edition.json) ต่างจากปกติแค่ป้ายชื่อ
 
@@ -344,6 +344,7 @@ def job_translate(ids, engine="google", overwrite=False):
         if got:
             save(got)
         term_issue(sn, tbad, "Claude")
+        shift_issue(sn, batch, p.find_shift([e["id"] for e in batch if e["id"] in got]))
         if lost and depth < 5:
             # ลองส่งเฉพาะข้อความที่หายไปอีกรอบ
             run_claude(sn, lost, 5)
@@ -357,6 +358,16 @@ def job_translate(ids, engine="google", overwrite=False):
 
     llm_ctx = {}
 
+    def shifted(batch, out):
+        """ข้อที่คำแปลดูเหมือนเคลื่อนในชุดนี้ (AI รวม/แยกบรรทัดแล้วเลื่อนทั้งแถว)"""
+        got = {e["id"]: terms.fix(e["text"], t)[0] for e, t in zip(batch, out) if t}
+        return p.find_shift([e["id"] for e in batch], got)
+
+    def shift_issue(sn, batch, runs):
+        for r in runs:
+            issue(sn, [e for e in batch if r["first"] <= e["id"] <= r["last"]],
+                  "คำแปลอาจเคลื่อนไม่ตรงข้อ (กด 🩺 ตรวจคำแปล > ↕ คำแปลเคลื่อน เพื่อดูและแก้)")
+
     def run_llm(sn, batch):
         items = [{"text": terms.mask(e["text"]), "who": core.who(e)} for e in batch]
         # สรรพนามประจำตัวละครของผู้พูดในชุดนี้ (ค่าเริ่มต้น AI ปรับตามฉากได้)
@@ -365,6 +376,15 @@ def job_translate(ids, engine="google", overwrite=False):
         try:
             out = fo.translate(items, hints, llm_ctx.get(sn), note, "auto",
                                cancelled=lambda: JOB["cancel"])
+            shf = shifted(batch, out)
+            if shf and not JOB["cancel"]:
+                job_log("  ↕ AI ตอบเคลื่อนไม่ตรงข้อ แบ่งชุดให้เล็กลงแล้วแปลใหม่")
+                h = len(items) // 2
+                out2 = []
+                for part in (items[:h], items[h:]):
+                    out2 += fo.translate(part, hints, llm_ctx.get(sn), note, "auto", cancelled=lambda: JOB["cancel"])
+                out = [b or a for a, b in zip(out, out2)]
+                shf = shifted(batch, out)
         except llm.Fatal as ex:
             if fb_google:
                 job_log(f"  🔁 {ex}\n  🔁 สลับไปใช้ Google แปลต่อ")
@@ -386,6 +406,7 @@ def job_translate(ids, engine="google", overwrite=False):
             llm_ctx.setdefault(sn, []).extend((terms.mask(e["text"]), changes[e["id"]]) for e in batch if e["id"] in changes)
             llm_ctx[sn] = llm_ctx[sn][-6:]
         term_issue(sn, tbad, fo.res["name"])
+        shift_issue(sn, batch, shf)
         if lost and not JOB["cancel"]:
             issue(sn, lost, f"{fo.res['name']} แปลข้อความเหล่านี้ไม่ได้")
         bad = [e for e in batch if e["id"] in changes and mt.missing_codes(e["text"], changes[e["id"]])]
@@ -804,8 +825,11 @@ class Handler(BaseHTTPRequestHandler):
             ents = p.select(ids, bool(b.get("only_untranslated")))
             if fmt == "txt":
                 ents = [e for e in ents if e["id"] not in known]
+            before = dict(p.exports)
             text = p.export_text(ents, fmt, bool(b.get("with_tr")), b.get("speaker", True),
                                  bool(b.get("mask_codes")))
+            if p.exports != before:
+                p.save()
             out = {"text": text, "count": len(ents), "changed": {str(k): v for k, v in filled.items()}}
             if fmt == "txt":
                 # ชนิดของคำที่ซ่อนเป็น ⟦Wn⟧ (สำหรับคำสั่งถึง AI) ไม่มีคำแปล
@@ -818,6 +842,19 @@ class Handler(BaseHTTPRequestHandler):
                     f.write(text)
                 out["path"] = b["save_path"]
             return out
+        if path == "/api/shift":
+            # ↕ คำแปลเคลื่อน: ไม่มี runs = หาช่วงที่น่าสงสัย, มี runs [[แรก, สุดท้าย, k]] = ดูตัวอย่าง / apply = ขยับจริง
+            with p.lock:
+                if not b.get("runs"):
+                    runs = p.find_shift()
+                    for r in runs:
+                        r["new"] = {str(i): t for i, t in p.shift_plan([(r["first"], r["last"], r["k"])]).items()}
+                    return {"runs": runs}
+                new = p.shift_plan(b["runs"])
+                if b.get("apply"):
+                    p.set_tr(new, "shift")
+                    p.save()
+                return {"new": {str(i): t for i, t in new.items()}}
         if path == "/api/export_default_path":
             d = os.path.join(p.app_dir, "translation_export")
             return {"path": os.path.join(d, b.get("name") or "export.txt"), "dir": d}

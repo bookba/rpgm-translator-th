@@ -33,6 +33,7 @@ const AI_PROMPT = `แปลข้อความจากเกม RPG Maker �
 กฎสำคัญ:
 1. คงบรรทัด <<<ตัวเลข>>> หรือ <<<ตัวเลข|ชื่อผู้พูด>>> ไว้ทุกอัน ห้ามแก้ ห้ามลบ ห้ามรวมหรือสลับลำดับ (ชื่อผู้พูดมีไว้ให้รู้ว่าใครพูด ไม่ต้องแปล)
 2. แปลเฉพาะข้อความที่อยู่ใต้ <<<ตัวเลข>>> แต่ละอัน และขึ้นบรรทัดใหม่ประมาณเดิม (กล่องข้อความในเกมแสดงได้ราวๆ 4 บรรทัด บรรทัดละไม่เกิน ~40 ตัวอักษร)
+   คำแปลใต้เลขไหนต้องมาจากต้นฉบับของเลขนั้นเท่านั้น ถ้าประโยคยาวต่อกันหลายข้อ ห้ามรวมหรือย้ายเนื้อหาไปไว้ข้ออื่น
 3. ห้ามแปลหรือแก้โค้ดควบคุม เช่น \\C[2] \\N[1] \\V[3] \\I[5] \\{ \\} \\! \\. \\| %1 <...> ให้คงไว้ตำแหน่งเดิม
 4. ชื่อตัวละครให้ใช้คำแปลเดียวกันตลอด
 5. ตอบกลับเฉพาะผลลัพธ์ในรูปแบบเดิมทั้งหมด ใส่ไว้ในกล่อง code block
@@ -514,6 +515,7 @@ function rowEl(e) {
       <button class="btn small gone" title="แปลข้อความนี้ด้วย Google (ใช้คำจากสมุดคำ 📖)">🌐 Google</button>
       <button class="btn small gone hist" title="ดูคำแปลเวอร์ชันก่อนของข้อความนี้ และกลับไปใช้ได้">🕘 ประวัติ</button>
       <button class="btn small gone srced" title="แก้ต้นฉบับที่ใช้แปล (ไฟล์เกมไม่เปลี่ยน) แล้วกลับมาหาได้ที่ปุ่ม ✏️ ต้นฉบับที่แก้">✏️ แก้ต้นฉบับ</button>
+      <button class="btn small gone shiftb" title="คำแปลตั้งแต่ข้อนี้เคลื่อนไม่ตรงต้นฉบับ? ขยับทั้งช่วงขึ้น/ลงได้">↕ เคลื่อน</button>
     </div>
     <div class="orig${e.ro !== undefined ? " edited" : ""}">${hlCodes(e.o)}${srcWas(e)}<button class="btn small copy" title="คัดลอกต้นฉบับไปช่องคำแปล">→</button>${sameCount(e) > 1 ? `<button class="btn small same" title="ใช้คำแปลในช่องนี้กับทุกข้อความที่ต้นฉบับเหมือนกันทุกตัวอักษร (ถ้าช่องคำแปลว่าง = ใช้ต้นฉบับ ไม่ต้องแปล)">≡ ทั้งหมด ${sameCount(e)}</button>` : ""}</div>
     <div class="trcell"><textarea rows="1" spellcheck="false" placeholder="พิมพ์คำแปล...">${esc(e.tr || "")}</textarea><div class="warns"></div></div>`;
@@ -811,6 +813,8 @@ function onListClick(ev) {
   if (hb) { openHistory(+hb.closest(".row").dataset.id); return; }
   const se = ev.target.closest(".srced");
   if (se) { openSrcEdit(+se.closest(".row").dataset.id); return; }
+  const sb = ev.target.closest(".shiftb");
+  if (sb) { openShift(+sb.closest(".row").dataset.id); return; }
   const g = ev.target.closest(".gone");
   if (g) { googleOne(g.closest(".row"), g); return; }
   const sm = ev.target.closest(".same");
@@ -889,7 +893,7 @@ window.addEventListener("beforeunload", () => {
 
 // ------------------------------------------------------------------ 🕘 ประวัติคำแปล
 const HIST_SRC = { edit: "✏️ แก้เอง", restore: "↩ กลับไปใช้อันเก่า", same: "≡ ใช้กับทุกข้อความที่เหมือนกัน", replace: "ค้นหา/แทนที่",
-  import: "⬆ Import", autofix: "🔧 ซ่อมอัตโนมัติ", gloss: "📖 สมุดคำ" };
+  import: "⬆ Import", autofix: "🔧 ซ่อมอัตโนมัติ", gloss: "📖 สมุดคำ", shift: "↕ ขยับคำแปลที่เคลื่อน" };
 function closeHistory() { const h = $("#histBox"); if (h) h.remove(); }
 // เปิดซ้อนบนหน้าต่างอื่นได้ (เช่น 🩺 ตรวจคำแปล) โดยหน้าต่างเดิมยังอยู่
 async function openHistory(id) {
@@ -1141,7 +1145,12 @@ function afterImport(r) {
     msg += `\n⚠ ${r.term_miss.length} รายการ AI ไม่ได้ใช้คำที่กำหนดไว้ในสมุดคำ 📖 (ดูได้ที่ตัวกรอง "มีคำเตือน" หรือเปิด 📖 > แปลใหม่)`;
     S.glossMiss = [...new Set([...(S.glossMiss || []), ...r.term_miss])];
   }
-  toast(msg, r.count ? ((r.code_lost && r.code_lost.length) || (r.term_miss && r.term_miss.length) || r.cut_off || missing.length ? "err" : "ok") : "err", 12000);
+  if (r.moved || r.gone) msg += `\nเลขข้อเปลี่ยนไปตั้งแต่ตอน Export: ย้ายไปข้อที่ถูกให้แล้ว ${r.moved || 0}` + (r.gone ? `, ไม่พบข้อเดิม ${r.gone} (ข้าม)` : "");
+  if (r.shift && r.shift.length) {
+    msg += `\n⚠ คำแปลอาจเคลื่อนไม่ตรงข้อ ${r.shift.length} ช่วง (เริ่ม #${r.shift[0].first}) ดูและแก้ในหน้าต่างที่เปิดขึ้นมา`;
+    openShift();
+  }
+  toast(msg, r.count ? ((r.shift && r.shift.length) || (r.code_lost && r.code_lost.length) || (r.term_miss && r.term_miss.length) || r.cut_off || missing.length ? "err" : "ok") : "err", 12000);
 }
 function applyChanged(changed) {
   for (const [id, tr] of Object.entries(changed)) {
@@ -1424,6 +1433,7 @@ async function openCheck() {
   const body = modal("🩺 ตรวจคำแปล", `
     <div class="chk-top">
       <label>ตรวจ: <select id="chkScope"><option value="all">ทั้งเกม</option><option value="view">หน้าที่เปิดอยู่ (${esc(viewTitle())})</option>${S.checked.size ? `<option value="checked">ฉากที่ติ๊กไว้</option>` : ""}</select></label>
+      <button class="btn" id="chkShift" title="หาช่วงที่คำแปลเลื่อนไปอยู่ผิดข้อ แล้วขยับกลับทั้งช่วง">↕ คำแปลเคลื่อน</button>
       <label class="small"><input type="checkbox" id="chkFit"> ตรวจความยาวเกินกล่องด้วย (ช้า · โปรแกรมจัดให้เองตอนใส่ลงเกมอยู่แล้ว)</label>
     </div>
     <div id="chkKinds" class="chk-kinds"></div>
@@ -1544,6 +1554,7 @@ async function openCheck() {
   body.addEventListener("click", async (ev) => {
     const t = ev.target.closest("button, a");
     if (!t) return;
+    if (t.id === "chkShift") { closeModal(); openShift(); return; }
     if (t.id === "chkUnhide") { ev.preventDefault(); await setOk([...S.checkOk], false); return; }
     if (t.dataset.k !== undefined) { st.kind = t.dataset.k; st.shown = 200; render(); return; }
     if (t.dataset.go) { closeModal(); gotoIssue({ first: +t.dataset.go }); return; }
@@ -1573,6 +1584,91 @@ async function openCheck() {
     if (t.id === "chkExport") { S.checkIds = ids(); closeModal(); openExport("check"); return; }
   });
   run();
+}
+// ---------------------------------------------------------------- ↕ คำแปลเคลื่อน
+// k = คำแปลที่ถูกของข้อนี้อยู่ถัดไปกี่ข้อ (ลบ = อยู่ก่อนหน้า)
+async function openShift(from) {
+  const manual = from !== undefined;
+  const v = currentEntries();
+  const last = manual && v.length && v.some((e) => e.id === from) ? v[v.length - 1].id : "";
+  const body = modal("↕ คำแปลเคลื่อนไม่ตรงต้นฉบับ", `
+    <div id="shManual"><h3>ขยับเอง</h3>
+      <div class="chk-top">
+        <label>ตั้งแต่ # <input type="number" id="shA" min="0" value="${manual ? from : ""}" style="width:90px"></label>
+        <label>ถึง # <input type="number" id="shB" min="0" value="${last}" style="width:90px"></label>
+        <label>คำแปลที่ถูกอยู่ <select id="shDir"><option value="1">ข้อถัดไป (ดึงขึ้น)</option><option value="-1">ข้อก่อนหน้า (เลื่อนลง)</option></select></label>
+        <label><input type="number" id="shN" min="1" max="50" value="1" style="width:60px"> ข้อ</label>
+        <button class="btn" id="shPrev">👁 ดูตัวอย่าง</button></div>
+      <p class="muted small">เลข # อยู่หัวข้อความแต่ละอัน · ข้อที่ไม่มีคำแปลมาแทนจะว่างไว้ให้แปลใหม่ · คำแปลเดิมอยู่ใน 🕘 ประวัติ กลับไปใช้ได้</p>
+      <div id="shOut"></div></div>
+    <div id="shAuto"><h3>ช่วงที่น่าสงสัย</h3><div id="shRuns" class="muted">${manual ? `<button class="btn" id="shFind">🔍 ให้โปรแกรมหาทั้งเกม</button>` : "กำลังตรวจทั้งเกม..."}</div></div>`, "", true);
+  if (!manual) body.insertBefore($("#shAuto", body), $("#shManual", body));
+  const table = (nw) => {
+    const ids = Object.keys(nw).map(Number).sort((a, b) => a - b);
+    const cut = ids.slice(0, 60);
+    return `<table class="issues chk"><thead><tr><th>#</th><th>ต้นฉบับ</th><th>คำแปลตอนนี้</th><th>หลังขยับ</th></tr></thead><tbody>${cut.map((i) => `<tr>
+      <td class="muted small">${i}</td><td class="chk-txt">${hlCodes(S.entries[i].o)}</td><td class="chk-txt muted">${esc(S.entries[i].tr || "")}</td>
+      <td class="chk-txt">${nw[i] ? esc(nw[i]) : `<span class="muted">(ว่าง รอแปลใหม่)</span>`}</td></tr>`).join("")}</tbody></table>`
+      + (ids.length > cut.length ? `<p class="muted small">... อีก ${ids.length - cut.length} ข้อ</p>` : "");
+  };
+  let runs = [];
+  const find = async () => {
+    const box = $("#shRuns", body);
+    box.textContent = "กำลังตรวจทั้งเกม...";
+    try {
+      await flushSave();
+      runs = (await api("/api/shift", {})).runs;
+    } catch (er) { box.textContent = er.message; return; }
+    if (!box.isConnected) return;
+    box.className = "";
+    box.innerHTML = !runs.length ? `<p>ไม่พบช่วงที่น่าสงสัย <span class="muted small">(ช่วงสั้นกว่า 10 ข้ออาจหาไม่เจอ ถ้าเห็นเองให้ใช้ "ขยับเอง")</span></p>`
+      : `<p class="muted small">โปรแกรมเดาจากโค้ดเกม ตัวเลข คำในสมุดคำ เครื่องหมาย และความยาว ข้อหัว/ท้ายช่วงอาจคลาดไปไม่กี่ข้อ ดูตัวอย่างก่อน ถ้าไม่พอดีกด ✎ ปรับช่วงก่อน</p>` + runs.map((r, i) => `<details ${i ? "" : "open"}><summary>
+        <b>#${r.first} – #${r.last}</b> (${r.n} ข้อ) คำแปลที่ถูกอยู่ข้อ${r.k > 0 ? "ถัดไป" : "ก่อนหน้า"} ${Math.abs(r.k)} ข้อ
+        <button class="btn small primary" data-run="${i}">↕ ขยับช่วงนี้</button> <button class="btn small" data-adj="${i}" title="หัว/ท้ายช่วงที่โปรแกรมเดาอาจเกินหรือขาดไปไม่กี่ข้อ">✎ ปรับช่วงก่อน</button> <button class="btn small" data-go="${r.first}">ไปดู</button></summary>${table(r.new)}</details>`).join("");
+  };
+  const apply = async (rs) => {
+    await flushSave();
+    const r = await api("/api/shift", { runs: rs, apply: true });
+    applyChanged(r.new);
+    const empty = Object.values(r.new).filter((t) => !t).length;
+    toast(`ขยับแล้ว ${Object.keys(r.new).length} ข้อ` + (empty ? ` · ว่าง ${empty} ข้อ กด 🌐 แปลที่เหลือ เพื่อเติม` : "") + ` · ถ้าไม่ถูก กลับไปใช้อันเดิมได้ที่ 🕘 ประวัติ`, "ok", 9000);
+  };
+  const manRun = () => {
+    const a = $("#shA", body).value, b = $("#shB", body).value;
+    if (a === "" || b === "" || +a > +b) throw new Error("ใส่เลข # เริ่มและจบก่อน (เริ่มต้องไม่เกินจบ)");
+    return [[+a, +b, +$("#shDir", body).value * Math.max(1, +$("#shN", body).value || 1)]];
+  };
+  let shown = null;
+  body.addEventListener("input", (ev) => { if (ev.target.closest("#shManual")) { shown = null; $("#shOut", body).innerHTML = ""; } });
+  body.addEventListener("click", async (ev) => {
+    const t = ev.target.closest("button");
+    if (!t) return;
+    ev.preventDefault();
+    if (t.dataset.go) { closeModal(); gotoIssue({ first: +t.dataset.go }); return; }
+    if (t.dataset.adj !== undefined) {
+      const r = runs[+t.dataset.adj];
+      $("#shA", body).value = r.first; $("#shB", body).value = r.last;
+      $("#shDir", body).value = r.k > 0 ? "1" : "-1"; $("#shN", body).value = Math.abs(r.k);
+      $("#shPrev", body).click();
+      $("#shManual", body).scrollIntoView({ block: "start" });
+      return;
+    }
+    t.disabled = true;
+    try {
+      if (t.id === "shFind") { await find(); return; }
+      if (t.id === "shPrev") {
+        await flushSave();
+        const rs = manRun();
+        const nw = (await api("/api/shift", { runs: rs })).new;
+        shown = rs;
+        $("#shOut", body).innerHTML = Object.keys(nw).length ? `<button class="btn primary" id="shGo">↕ ขยับตามนี้</button>${table(nw)}` : `<p class="muted">ไม่มีอะไรเปลี่ยน</p>`;
+      }
+      if (t.id === "shGo" && shown) { await apply(shown); shown = null; $("#shOut", body).innerHTML = ""; }
+      if (t.dataset.run !== undefined) { const r = runs[+t.dataset.run]; await apply([[r.first, r.last, r.k]]); await find(); }
+    } catch (er) { toast(er.message, "err", 6000); }
+    t.disabled = false;
+  });
+  if (!manual) find();
 }
 function openIssues() {
   const body = modal("รายงานปัญหาการแปลล่าสุด", `<div id="issBox"></div>`, "", true);
@@ -1652,6 +1748,7 @@ async function onMore(act) {
   if (act === "srcedited") return showSrcEdited();
   if (act === "issues") return openIssues();
   if (act === "check") return openCheck();
+  if (act === "shift") return openShift();
   if (act === "help") return openHelp();
   if (act === "update") return checkUpdate(true);
   if (act === "close") {
