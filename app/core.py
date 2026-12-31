@@ -121,6 +121,76 @@ def glossary_text(items, fmt: str = "txt", note: bool = True) -> tuple[str, int]
     return "".join(f"{r[0]} = {r[1]}".rstrip() + (f" | {r[2]}" if note and r[2] else "") + "\n" for r in rows), len(rows)
 
 
+def decode_text(raw: bytes) -> str:
+    """ไฟล์ข้อความ: UTF-8, UTF-16 (Excel "Unicode Text") หรือ ANSI ไทย (Excel บันทึกเป็น CSV ธรรมดา)"""
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", "replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp874", "replace")
+
+
+def parse_glossary(content: str, fmt: str | None = None) -> tuple[list[list[str]], int]:
+    """อ่านสมุดคำจากทุกรูปแบบของ glossary_text คืน ([[ต้นฉบับ, คำแปล, ชนิดคำ]], จำนวนบรรทัดที่อ่านไม่ได้)"""
+    s = content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    lines = [ln for ln in s.split("\n") if ln.strip()]
+    if not lines:
+        return [], 0
+    wrong = ValueError("นี่คือไฟล์ข้อความในเกม ไม่ใช่สมุดคำ ให้ใช้ปุ่ม ⬆ Import ที่แถบด้านบนแทน")
+    if any(HEADER_RE.match(ln) for ln in lines):
+        raise wrong
+    if fmt is None:
+        head = [c.strip().lower() for c in re.split(r"[,;\t]", lines[0])]
+        if re.match(r"\s*[\[{]\s*[\[{\"\]}]", s):
+            fmt = "json"
+        elif "\t" in s or "original" in head:
+            fmt = "csv"
+    rows, skipped = [], 0
+    if fmt == "json":
+        try:
+            data = json.loads(s)
+        except ValueError:
+            raise ValueError("อ่าน JSON ไม่ได้ ไฟล์อาจไม่ครบ") from None
+        if isinstance(data, dict):  # {"obama": "โอบามา"}
+            data = [[k, v] for k, v in data.items()]
+        for d in data if isinstance(data, list) else []:
+            if isinstance(d, dict):
+                if "id" in d and "context" in d:
+                    raise wrong
+                rows.append([d.get("original"), d.get("translation"), d.get("type")])
+            elif isinstance(d, list):
+                rows.append(d)
+            else:
+                skipped += 1
+    elif fmt == "csv":
+        delim = "\t" if "\t" in lines[0] else ";" if ";" in lines[0] and "," not in lines[0] else ","
+        table = [r for r in csv.reader(io.StringIO(s), delimiter=delim) if any(c.strip() for c in r)]
+        head = [c.strip().lower() for c in table[0]]
+        if "original" in head:
+            if "id" in head and "context" in head:
+                raise wrong
+            cols = [head.index(k) if k in head else -1 for k in ("original", "translation", "type")]
+            table = [[r[c] if 0 <= c < len(r) else "" for c in cols] for r in table[1:]]
+        rows = table
+    else:
+        for ln in lines:
+            m = re.match(r"\s*(.+?)\s+[=＝](?:\s+(.*))?$", ln) or re.match(r"\s*([^=＝]+)[=＝](.*)$", ln)
+            if not m:
+                skipped += 1
+                continue
+            t, _, n = (" " + (m.group(2) or "")).partition(" | ")
+            rows.append([m.group(1), t, n])
+    out = {}
+    for r in rows:
+        o, t, n = [re.sub(r"\s+", " ", str(x or "")).strip() for x in (list(r) + ["", "", ""])[:3]]
+        if o:
+            out[o] = [o, t, n]
+        else:
+            skipped += 1
+    return list(out.values()), skipped
+
+
 class Terms:
     """คำที่กำหนดคำแปลเอง: หาในต้นฉบับ, ซ่อนก่อนส่งให้เครื่องแปล, บังคับคำแปลให้ตรง"""
 

@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 IS_WIN = os.name == "nt"
 
 STATE = {
@@ -488,7 +488,8 @@ def pick_dialog(kind: str, start: str = "") -> str | None:
             t = {"folder": webview.FOLDER_DIALOG, "file": webview.OPEN_DIALOG, "save": webview.SAVE_DIALOG}[kind]
         kw = {}
         if kind == "file":
-            kw["file_types"] = ("ไฟล์คำแปล (*.txt;*.csv;*.json)", "ทุกไฟล์ (*.*)")
+            # ต้องเป็นภาษาอังกฤษ: pywebview ไม่รับสระ/วรรณยุกต์ไทยในชื่อชนิดไฟล์ (ValueError เปิดหน้าต่างไม่ขึ้น)
+            kw["file_types"] = ("Text files (*.txt;*.csv;*.json)", "All files (*.*)")
         if kind == "save":
             kw["save_filename"] = os.path.basename(start) or "export.txt"
             start = os.path.dirname(start)
@@ -884,6 +885,15 @@ class Handler(BaseHTTPRequestHandler):
                 with open(fp, "w", encoding="utf-8-sig" if fmt == "csv" else "utf-8", newline="") as f:
                     f.write(text)
             return {"text": text, "count": n, "path": fp}
+        if path == "/api/glossary_parse":
+            # อ่านสมุดคำจากข้อความที่วาง / ไฟล์ (ยังไม่บันทึก หน้าต่างสมุดคำรวมรายการให้ดูก่อน)
+            content, fmt = b.get("content") or "", b.get("fmt")
+            if b.get("path"):
+                with open(b["path"], "rb") as f:
+                    content = core.decode_text(f.read())
+                fmt = {".csv": "csv", ".json": "json"}.get(os.path.splitext(b["path"])[1].lower())
+            items, skipped = core.parse_glossary(content, fmt)
+            return {"items": items, "skipped": skipped}
         if path == "/api/voices":
             if "voices" in b:
                 with p.lock:

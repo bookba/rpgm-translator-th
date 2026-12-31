@@ -1018,14 +1018,16 @@ async function importTextsFolder() {
   if (!p) return;
   try { afterImport(await api("/api/import_path", { path: p })); } catch (e) { toast(e.message, "err", 8000); }
 }
-function pickLocalFile() {
+function pickLocalFile(use) {
+  use = use || (async (content, fmt) => {
+    try { afterImport(await api("/api/import", { content, fmt })); } catch (e) { toast(e.message, "err", 8000); }
+  });
   const inp = document.createElement("input");
   inp.type = "file"; inp.accept = ".txt,.csv,.json";
   inp.onchange = async () => {
     const f = inp.files[0]; if (!f) return;
     const text = await f.text();
-    const fmt = f.name.toLowerCase().endsWith(".csv") ? "csv" : f.name.toLowerCase().endsWith(".json") ? "json" : null;
-    try { afterImport(await api("/api/import", { content: text, fmt })); } catch (e) { toast(e.message, "err", 8000); }
+    use(text, f.name.toLowerCase().endsWith(".csv") ? "csv" : f.name.toLowerCase().endsWith(".json") ? "json" : null);
   };
   inp.click();
 }
@@ -1648,6 +1650,7 @@ function openHelp() {
     <li>คำเหล่านี้ <b>ไม่ถูกส่งให้ AI / Google แปล</b>: โปรแกรมเปลี่ยนเป็นรหัส ⟦W1⟧ ⟦W2⟧ ก่อนส่ง (AI ไม่เห็นคำแปลของคุณ) แล้วใส่คำแปลของคุณกลับให้เอง (ทั้งแปลอัตโนมัติ และ Export/Import กับแชท AI) · ช่องที่มีแต่คำนั้น (เช่นช่องชื่อ) ใส่คำแปลให้เลย</li>
     <li>กดบันทึกแล้วใช้กับทั้งเกม: คำแปลเก่าของคำนั้นถูกเปลี่ยนเป็นคำใหม่ให้ทุกข้อความ · ข้อความที่แก้เองไม่ได้ จะมีปุ่ม 🔁 แปลใหม่เฉพาะข้อความเหล่านั้น</li>
     <li><b>📋 คัดลอก</b> / <b>⬇ Export เป็นไฟล์</b> ในหน้าต่างสมุดคำ = เอารายการคำออกไปใช้ที่อื่น เลือกได้ว่าเป็นข้อความ, ตาราง (Excel) หรือ JSON · ถ้าค้นหาอยู่ จะได้เฉพาะคำที่ค้นเจอ</li>
+    <li><b>⬆ Import</b> ในหน้าต่างสมุดคำ = เอารายการคำกลับเข้ามา (เช่นจากอีกเกม) วางข้อความหรือเปิดไฟล์ .txt / .csv / .json ก็ได้ คำที่มีอยู่แล้วจะใช้คำแปลที่นำเข้า ตรวจดูก่อนแล้วกดบันทึก</li>
     <li>ถ้าพิมพ์เองแล้วไม่ตรงกับสมุดคำ จะมีคำเตือนสีเหลือง (ใช้ตัวกรอง "มีคำเตือน" หาได้)</li></ul>
     <h3>4. ใส่คำแปลลงเกม</h3>
     <p>กด <b>💾 ใส่คำแปลลงเกม</b> ไฟล์ต้นฉบับสำรองเป็น .bak เสมอ แล้วกด <b>▶ เล่น</b> เพื่อทดสอบ
@@ -1745,7 +1748,13 @@ async function openGlossary() {
             <option value="txt">ข้อความ (ต้นฉบับ = คำแปล)</option>
             <option value="table">ตาราง (Excel / Google Sheets)</option>
             <option value="json">JSON</option></select>
-          <label><input type="checkbox" id="glNote" checked> รวมชนิดคำ</label></div>
+          <label><input type="checkbox" id="glNote" checked> รวมชนิดคำ</label>
+          <button class="btn small" id="glImport" style="margin-left:auto">⬆ Import...</button></div>
+        <div class="gl-import hidden" id="glImBox">
+          <textarea id="glImText" rows="5" spellcheck="false" placeholder="วางรายการคำที่นี่ บรรทัดละคำ เช่น obama = โอบามา | ชื่อคน&#10;หรือวางตารางจาก Excel / เปิดไฟล์ .txt .csv .json ที่ Export ไว้"></textarea>
+          <div class="gl-export small"><button class="btn small primary" id="glImGo">⬆ นำเข้าข้อความที่วาง</button>
+            <button class="btn small" id="glImFile">📂 เปิดไฟล์...</button>
+            <span class="muted">คำที่มีอยู่แล้วจะใช้คำแปลที่นำเข้า · ยังไม่มีผลจนกว่าจะกดบันทึก</span></div></div>
         <table class="gl"><thead><tr><th>ต้นฉบับ</th><th>คำแปลของคุณ</th><th>ชนิดคำ (บอก AI)</th><th>ในเกม</th><th></th></tr></thead><tbody id="glBody"></tbody></table>
         <button class="btn small" id="glAdd">＋ เพิ่มคำ</button>
         <div id="glMiss" class="small" style="margin-top:8px"></div>
@@ -1823,6 +1832,37 @@ async function openGlossary() {
       const x = await glOut(path); if (!x) return;
       toast(`บันทึกสมุดคำ ${x.count} คำแล้ว: ${x.path}`, "ok", 6000);
     } catch (e) { toast(e.message, "err"); }
+  };
+  // Import: รวมเข้ากับรายการในหน้าต่าง (คำเดิม = ใช้คำแปลใหม่ ช่องว่างไม่ลบของเดิม) ให้ดูก่อน แล้วค่อยกดบันทึก
+  $("#glImport").onclick = () => { $("#glImBox").classList.toggle("hidden"); if (!$("#glImBox").classList.contains("hidden")) $("#glImText").focus(); };
+  const glMerge = async (req) => {
+    try {
+      const x = await api("/api/glossary_parse", req);
+      if (!x.items.length) { toast("ไม่พบคำที่นำเข้าได้ ต้องเป็นแบบ ต้นฉบับ = คำแปล บรรทัดละคำ", "err", 8000); return; }
+      readInputs();
+      const at = new Map(items.map((g) => [g[0], g]));
+      let add = 0, upd = 0;
+      for (const [o, t, n] of x.items) {
+        const g = at.get(o);
+        if (!g) { items.push([o, t, n]); add++; continue; }
+        if ((t && t !== g[1]) || (n && n !== (g[2] || ""))) upd++;
+        if (t) g[1] = t;
+        if (n) g[2] = n;
+      }
+      items = items.filter((g) => g[0]);
+      $("#glFilter").value = ""; $("#glImText").value = ""; $("#glImBox").classList.add("hidden");
+      draw();
+      toast(`นำเข้าแล้ว: เพิ่ม ${add} คำ · เปลี่ยน ${upd} คำ · เหมือนเดิม ${x.items.length - add - upd} คำ`
+        + (x.skipped ? ` · อ่านไม่ได้ ${x.skipped} บรรทัด` : "") + (add || upd ? "\nกด 💾 บันทึก เพื่อใช้กับทั้งเกม" : ""), x.skipped ? "err" : "ok", 9000);
+    } catch (e) { toast(e.message, "err", 8000); }
+  };
+  $("#glImGo").onclick = () => $("#glImText").value.trim() ? glMerge({ content: $("#glImText").value }) : toast("ยังไม่ได้วางข้อความ", "err");
+  $("#glImFile").onclick = async () => {
+    try {
+      const p = (await api("/api/pick", { kind: "file" })).path;
+      if (p) await glMerge({ path: p });
+      else if (S.mode !== "window" && !navigator.userAgent.includes("Windows")) pickLocalFile((content, fmt) => glMerge({ content, fmt }));
+    } catch (e) { toast(e.message, "err", 8000); }
   };
   $("#glAdd").onclick = () => {
     readInputs(); $("#glFilter").value = ""; items.push(["", "", ""]); draw();
