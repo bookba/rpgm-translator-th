@@ -312,6 +312,87 @@ def read_json(fp):
     return json.loads(text)
 
 
+# ------------------------------------------------------------ ผู้พูด / สรรพนามประจำตัวละคร
+VOICE_FIELDS = ("self", "you", "end", "note")
+NO_SPEAKER = "*"  # กุญแจของบทพูดที่ไม่มีชื่อผู้พูด (บทบรรยาย / ความคิดตัวเอก)
+_CODE_IN_NAME = re.compile(r"\\+[A-Za-z]+\[[^\]\n]*\]|\\+[A-Za-z]+<[^>\n]*>|\\+[{}$.|!><^]")
+_NAME_PUNCT = re.compile(r"[。、！？!?…「」『』（）()，,.\"“”]")
+
+
+def who(e: dict) -> str:
+    """ชื่อผู้พูดของข้อความ (ใช้เป็นกุญแจของสรรพนาม) เช่น "アリス" หรือ "Actor1 0" (รูปหน้า + ลำดับ)"""
+    sp = e.get("speaker") or ""
+    return sp[1:-1] if sp.startswith("[") and sp.endswith("]") else sp
+
+
+def voice_key(e: dict) -> str:
+    """กุญแจสรรพนามของบทพูด: ชื่อผู้พูด หรือ NO_SPEAKER ถ้าเป็นบทพูดที่ไม่มีชื่อ (ข้อความอื่นๆ = "")"""
+    return (who(e) or NO_SPEAKER) if e.get("t") == "msg" else ""
+
+
+def clean_voices(v) -> dict:
+    out = {}
+    if isinstance(v, dict):
+        for k, d in v.items():
+            if not isinstance(k, str) or not k.strip() or not isinstance(d, dict):
+                continue
+            d2 = {f: str(d.get(f) or "").strip()[:200] for f in VOICE_FIELDS}
+            if any(d2.values()):
+                out[k.strip()] = d2
+    return out
+
+
+def voice_rules(voices: dict, whos, en: bool = False) -> str:
+    """คำสั่งเรื่องสรรพนามของผู้พูดที่อยู่ในชุดข้อความนี้ (ค่าเริ่มต้น AI ปรับตามฉากได้)"""
+    seen, rows = set(), []
+    for w in whos:
+        if not w or w in seen or w not in voices:
+            continue
+        seen.add(w)
+        d = voices[w]
+        label = (("Lines with no speaker name (narration / the protagonist's thoughts)" if en
+                  else "บรรทัดที่ไม่มีชื่อผู้พูด (บทบรรยาย / ความคิดของตัวเอก)") if w == NO_SPEAKER else w)
+        if en:
+            parts = [f'refers to self as "{d["self"]}"' if d["self"] else "",
+                     f'calls the listener "{d["you"]}"' if d["you"] else "",
+                     f'ends sentences with "{d["end"]}"' if d["end"] else "",
+                     d["note"]]
+        else:
+            parts = [f'แทนตัวเองว่า "{d["self"]}"' if d["self"] else "",
+                     f'เรียกคนที่คุยด้วยว่า "{d["you"]}"' if d["you"] else "",
+                     f'คำลงท้าย "{d["end"]}"' if d["end"] else "",
+                     d["note"]]
+        rows.append(f"- {label}: " + " · ".join(x for x in parts if x))
+    if not rows:
+        return ""
+    if en:
+        head = ("Default Thai pronouns per speaker (match the item's speaker). Use them consistently as the default, "
+                "but you may change them when the scene calls for it, e.g. anger, a fight or a violent scene "
+                "(แก / กู / มึง), or more polite words toward someone of higher status:")
+    else:
+        head = ("สรรพนามประจำตัวละคร (ดูจากชื่อผู้พูด) ให้ใช้ตามนี้เป็นค่าเริ่มต้นอย่างสม่ำเสมอ "
+                "แต่เปลี่ยนได้เมื่อฉากต้องการ เช่น โกรธ ทะเลาะ ฉากรุนแรง อาจใช้ แก / กู / มึง "
+                "หรือพูดกับคนที่สูงกว่าอาจสุภาพขึ้น:")
+    return head + "\n" + "\n".join(rows)
+
+
+def decrypt_rpg_image(raw: bytes, key_hex: str) -> bytes:
+    """ไฟล์รูป .rpgmvp / .png_ ของ MV/MZ: ตัดหัว 16 ไบต์ แล้ว XOR 16 ไบต์แรกด้วยคีย์ใน System.json"""
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return raw
+    body = bytearray(raw[16:])
+    try:
+        key = bytes.fromhex(key_hex)
+    except ValueError:
+        key = b""
+    if len(key) >= 16:
+        for i in range(16):
+            body[i] ^= key[i]
+    else:  # ไม่มีคีย์: หัว PNG เหมือนกันทุกไฟล์ ใส่กลับเองได้
+        body[:16] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    return bytes(body)
+
+
 class Project:
     def __init__(self, path: str):
         path = os.path.abspath(path)
@@ -340,6 +421,8 @@ class Project:
         self.glossary: list[list[str]] = []  # [ต้นฉบับ, ไทย, หมายเหตุ] ชื่อตัวละคร/คำเฉพาะ
         self.fit_user: dict = {}  # ตั้งค่าจัดข้อความให้พอดีกล่อง (ปรับเอง)
         self.check_ok: dict[str, str] = {}  # key -> คำแปลที่ผู้ใช้กด "ไม่เป็นไร" ใน 🩺 ตรวจคำแปล
+        # ผู้พูด -> {"self": แทนตัวเอง, "you": เรียกคนฟัง, "end": คำลงท้าย, "note": นิสัย/วิธีพูด}
+        self.voices: dict[str, dict] = {}
         self.load_errors: list[str] = []
         self._extract()
         self._load()
@@ -412,6 +495,9 @@ class Project:
                         ent["speaker"] = self._speaker(lst, loc["i"])
                         hd = lst[loc["i"] - 1] if loc["i"] > 0 else {}
                         ent["face"] = bool(hd.get("code") == 101 and (hd.get("parameters") or [""])[0])
+                        if ent["face"]:
+                            hp = hd["parameters"]
+                            ent["fimg"] = [hp[0], hp[1] if len(hp) > 1 and isinstance(hp[1], int) else 0]
                 # จัดหมวด
                 if m and t != "field":
                     mid = int(m.group(1))
@@ -461,6 +547,104 @@ class Project:
         for g in self.groups:
             g.pop("order", None)
         self.by_key = {e["key"]: e for e in self.entries}
+        self._assign_speakers()
+
+    # ------------------------------------------------------------ ผู้พูด
+    def _assign_speakers(self) -> None:
+        """หาชื่อผู้พูดของบทพูดให้ครบที่สุด: ช่องชื่อ (MZ/ปลั๊กอิน), รหัส N[n] -> ชื่อตัวละคร,
+        【ชื่อ】 / ชื่อ「 / บรรทัดแรกที่เป็นแค่ชื่อ ในข้อความ ถ้าไม่เจอใช้รูปหน้า [Actor1 0]"""
+        actors = {}
+        for e in self.entries:
+            if e["group"] == "actors" and e["key"].endswith('"name"], "t": "field"}'):
+                try:
+                    actors[int(json.loads(e["key"].split("|", 1)[1])["path"][0])] = e["text"]
+                except Exception:  # noqa: BLE001
+                    pass
+
+        def clean(n: str) -> str:
+            n = re.sub(r"\\+[Nn]\[(\d+)\]", lambda m: actors.get(int(m.group(1)), m.group(0)), n or "")
+            if re.search(r"\\+[A-Za-z]+\[", n) and re.fullmatch(r"(?:\s|\\+[A-Za-z]+\[[^\]\n]*\])*", n):
+                return ""
+            n = re.sub(r"\\+[NnPp]\[(\d+)\]", lambda m: m.group(0).lstrip("\\"), n)  # \N[9] ที่ไม่รู้ชื่อ -> N[9]
+            n = _CODE_IN_NAME.sub("", n).strip().strip("　").rstrip("：:").strip()
+            if not n or len(n) > 24 or not re.search(r"[^\W\d_]", n) or _NAME_PUNCT.search(n):
+                return ""
+            return n
+
+        code = r"(?:\\+[A-Za-z]+\[[^\]\n]*\])"
+        re_br = re.compile(r"^\s*" + code + r"*\s*[【\[]((?:" + code + r"|[^】\]\n]){1,24})[】\]]")
+        re_q = re.compile(r"^\s*((?:" + code + r"|[^\s「『（(：:\\]){1,24})\s*[「『]")
+        for e in self.entries:
+            if e["t"] != "msg" or '"code": 401' not in e["key"]:
+                continue
+            sp = e["speaker"]
+            name = clean(sp) if sp and not sp.startswith("[") else ""
+            if not name:
+                lines = e["text"].split("\n")
+                first = lines[0]
+                m = re_br.match(first)
+                if not m:
+                    m = re_q.match(first)
+                    # ชื่อ「...」 ต้องเป็นทั้งกล่อง (กันประโยคอย่าง 今日は「魔法」の日)
+                    tail = _CODE_IN_NAME.sub("", e["text"]).rstrip()
+                    if m and ("」" in tail or "』" in tail) and not tail.endswith(("」", "』")):
+                        m = None
+                if m:
+                    name = clean(m.group(1))
+                elif len(lines) >= 2 and (re.search(r"\\+[Cc]\[\d+\]|\\+[Nn]\[\d+\]", first)
+                                          or first.rstrip().endswith(("：", ":"))
+                                          or re.match(r"\s*(?:\\+[A-Za-z]+\[[^\]\n]*\])*\s*[「『（(\"“]", lines[1])):
+                    name = clean(first)
+            if name:
+                e["speaker"] = name
+
+    def speakers(self) -> list[dict]:
+        """รายชื่อผู้พูดในเกม เรียงตามจำนวนบท พร้อมตัวอย่างบทพูดและรูปหน้าที่ใช้บ่อยสุด"""
+        st: dict[str, dict] = {}
+        for e in self.entries:
+            if e["t"] != "msg":
+                continue
+            w = who(e) or NO_SPEAKER
+            d = st.setdefault(w, {"who": w, "n": 0, "done": 0, "samples": [], "faces": {}, "first": e["id"]})
+            d["n"] += 1
+            if self.tr.get(e["key"]):
+                d["done"] += 1
+            if len(d["samples"]) < 3 and len(e["text"]) > 4:
+                d["samples"].append(e["text"][:120])
+            if e.get("fimg"):
+                fk = f"{e['fimg'][0]}|{e['fimg'][1]}"
+                d["faces"][fk] = d["faces"].get(fk, 0) + 1
+        out = []
+        for d in st.values():
+            faces = d.pop("faces")
+            if faces:
+                f, i = max(faces, key=faces.get).rsplit("|", 1)
+                d["face"] = [f, int(i)]
+            d["face_only"] = d["who"] != (self.entries[d["first"]]["speaker"] or NO_SPEAKER)
+            out.append(d)
+        out.sort(key=lambda d: (d["who"] != NO_SPEAKER, d["face_only"], -d["n"]))
+        return out
+
+    def voice_ids(self, whos, only_translated: bool = True) -> list[int]:
+        ws = set(whos)
+        return [e["id"] for e in self.entries if voice_key(e) in ws
+                and (self.tr.get(e["key"]) or not only_translated)]
+
+    def face_png(self, name: str) -> bytes | None:
+        if not name or re.search(r"[\\/:]|\.\.", name):
+            return None
+        d = os.path.join(self.www, "img", "faces")
+        key = ""
+        try:
+            key = read_json(rpgmaker.src_of(os.path.join(self.www, "data", "System.json"))).get("encryptionKey") or ""
+        except Exception:  # noqa: BLE001
+            pass
+        for ext in (".png", ".rpgmvp", ".png_"):
+            fp = os.path.join(d, name + ext)
+            if os.path.isfile(fp):
+                with open(fp, "rb") as f:
+                    return decrypt_rpg_image(f.read(), key)
+        return None
 
     @staticmethod
     def _speaker(lst, i) -> str:
@@ -533,6 +717,7 @@ class Project:
                 self.glossary = [list(g)[:3] + [""] * (3 - len(g)) for g in pdata.get("glossary", []) if g and g[0]]
                 self.fit_user = pdata.get("fit") or {}
                 self.check_ok = {k: v for k, v in (pdata.get("check_ok") or {}).items() if isinstance(v, str)}
+                self.voices = clean_voices(pdata.get("voices"))
                 stale = []
                 for key, (orig, tr) in pdata.get("tr", {}).items():
                     if tr:
@@ -613,6 +798,7 @@ class Project:
             out = {"version": PROJECT_VERSION, "game": self.title, "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
                    "glossary": self.glossary, "fit": self.fit_user,
                    "check_ok": {k: v for k, v in self.check_ok.items() if self.tr.get(k) == v},
+                   "voices": self.voices,
                    "tr": {k: [self.by_key[k]["text"], v] for k, v in self.tr.items() if k in self.by_key and v}}
             tmp = self.project_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -661,6 +847,7 @@ class Project:
             "no_words": getattr(self, "no_words", 0),
             "glossary": self.glossary,
             "check_ok": self.check_ok_ids(),
+            "voices": self.voices,
             "fit": self.fit_cfg(), "fit_widths": fit.width_table(),
             "entries": [{"id": e["id"], "g": e["group"], "t": e["t"], "s": e.get("sub", ""), "l": e["label"],
                          "sp": e["speaker"], "c": e["ctx"], "o": e["text"], "tr": self.tr.get(e["key"], ""),
@@ -813,7 +1000,7 @@ class Project:
                 text = terms.mask(text)
                 if mask:
                     text = mask_codes(text)
-            sp = e["speaker"].strip("[]").rsplit(" ", 1)[0] if speaker and e["speaker"] else ""
+            sp = who(e) if speaker else ""
             sp = re.sub(r"[<>|\n]", "", sp).strip()
             out.append(f"<<<{e['id']}|{sp}>>>" if sp else f"<<<{e['id']}>>>")
             out.append(text)
