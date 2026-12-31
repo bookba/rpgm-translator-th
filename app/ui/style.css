@@ -210,6 +210,15 @@ table.issues th { color: var(--muted); font-weight: normal; }
 .gl-name { font-weight: 600; }
 .gl-th { color: var(--ok); }
 .gl-cand .muted { margin-left: auto; white-space: nowrap; }
+.v-wrap { max-height: 58vh; overflow: auto; }
+.v-tab td { vertical-align: middle; }
+.v-tab input { min-width: 70px; }
+.v-tab td:nth-child(6) input { min-width: 180px; }
+.v-who { max-width: 210px; }
+.v-samp { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+.v-face { width: 48px; height: 48px; border-radius: 6px; background: var(--sel) no-repeat; background-size: 400% 200%; }
+.v-face.none { background: none; }
+.v-find { color: var(--accent); }
 @media (max-width: 800px) { .gl-wrap { grid-template-columns: 1fr; } }
 .where { display: flex; align-items: center; gap: 6px; }
 .where #whereTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 7em; }
