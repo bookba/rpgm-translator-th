@@ -101,6 +101,26 @@ def _term_pat(o: str) -> str:
     return "(?i:" + p + ")"
 
 
+def glossary_text(items, fmt: str = "txt", note: bool = True) -> tuple[str, int]:
+    """สมุดคำเป็นข้อความ คืน (ข้อความ, จำนวนคำ)
+    txt = ต้นฉบับ = คำแปล | ชนิดคำ, tsv = วางใน Excel / Google Sheets, csv = ไฟล์ตาราง, json"""
+    rows = []
+    for g in items:
+        o, t, n = [re.sub(r"\s+", " ", str(x or "")).strip() for x in (list(g) + ["", "", ""])[:3]]
+        if o:
+            rows.append([o, t, n] if note else [o, t])
+    if fmt == "json":
+        keys = ("original", "translation", "type")
+        return json.dumps([dict(zip(keys, r)) for r in rows], ensure_ascii=False, indent=1), len(rows)
+    if fmt in ("csv", "tsv"):
+        buf = io.StringIO()
+        w = csv.writer(buf, delimiter="," if fmt == "csv" else "\t", lineterminator="\r\n")
+        w.writerow(["original", "translation", "type"][:3 if note else 2])
+        w.writerows(rows)
+        return buf.getvalue(), len(rows)
+    return "".join(f"{r[0]} = {r[1]}".rstrip() + (f" | {r[2]}" if note and r[2] else "") + "\n" for r in rows), len(rows)
+
+
 class Terms:
     """คำที่กำหนดคำแปลเอง: หาในต้นฉบับ, ซ่อนก่อนส่งให้เครื่องแปล, บังคับคำแปลให้ตรง"""
 
