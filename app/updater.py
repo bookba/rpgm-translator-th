@@ -46,9 +46,8 @@ def _text(url: str, timeout=10) -> str:
         return r.read().decode("utf-8", "replace")
 
 
-def check(current: str, content: str | None = None) -> dict:
-    """ดูเลขเวอร์ชันในโค้ดล่าสุดบน GitHub (app/server.py) ไม่ต้องสร้าง release
-    content: เลขเวอร์ชันของ 🛡 ตรวจเนื้อหา (เฉพาะเวอร์ชันแยก) ถ้าโค้ดล่าสุดไม่มีระบบนี้จะไม่อัปเดตทับ"""
+def check(current: str) -> dict:
+    """ดูเลขเวอร์ชันในโค้ดล่าสุดบน GitHub (app/server.py) ไม่ต้องสร้าง release"""
     commits = []
     try:  # ใช้ commit ล่าสุดโดยตรง (raw ของ branch ถูกแคชไว้หลายนาที)
         with _get(f"https://api.github.com/repos/{REPO}/commits?sha={BRANCH}&per_page=15", 10) as r:
@@ -68,17 +67,6 @@ def check(current: str, content: str | None = None) -> dict:
     notes = "\n\n".join(c["commit"]["message"].split("\n\nCo-Authored-By")[0].strip() for c in commits
                          if vtuple(c["commit"]["message"].split(":")[0]) > vtuple(current))[:4000]
     newer = vtuple(latest) > vtuple(current)
-    if content:
-        try:
-            m = re.search(r'^CONTENT_VERSION = "([^"]+)"',
-                          _text(f"https://raw.githubusercontent.com/{REPO}/{ref}/app/content.py"), re.M)
-        except Exception as e:  # noqa: BLE001
-            if getattr(e, "code", None) != 404:
-                return {"ok": False, "msg": f"ตรวจหาอัปเดตไม่ได้: {e}", "current": current}
-            m = None
-        newer = bool(m) and (vtuple(latest), vtuple(m[1])) > (vtuple(current), vtuple(content))
-        current += f" + 🛡 {content}"
-        latest = f"{latest} + 🛡 {m[1]}" if m else current
     full = newer and runtime > RUNTIME
     return {"ok": True, "current": current, "latest": latest, "available": newer and not full,
             "need_full": full, "notes": notes, "url": f"https://codeload.github.com/{REPO}/zip/{ref}", "size": 0, "page": FULL_PAGE}

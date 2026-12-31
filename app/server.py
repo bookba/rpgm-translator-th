@@ -20,9 +20,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.11.1"
+VERSION = "1.12.0"
 IS_WIN = os.name == "nt"
-CONTENT_CHECK = content_check.enabled()  # เวอร์ชันแยกที่มี 🛡 ตรวจเนื้อหา (มี edition.json)
+CONTENT_EDITION = content_check.is_edition()  # เวอร์ชันแยก (มี edition.json) ต่างจากปกติแค่ป้ายชื่อ
 
 STATE = {
     "project": None,        # core.Project
@@ -570,9 +570,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, b"not found", "text/plain")
             with open(fp, "rb") as f:
                 data = f.read()
-            if CONTENT_CHECK and path == "/ui/index.html":
-                app_js = b'<script src="/ui/app.js"></script>'
-                data = data.replace(app_js, app_js + b'\n<script src="/ui/content.js"></script>')
             return self._send(200, data, MIME.get(os.path.splitext(fp)[1], "application/octet-stream"))
         if path.startswith("/fonts/"):
             fp = os.path.normpath(os.path.join(TOOL_DIR, "fonts", os.path.basename(path)))
@@ -586,7 +583,7 @@ class Handler(BaseHTTPRequestHandler):
             p = STATE["project"]
             pend = STATE.get("pending_open")
             STATE["pending_open"] = None
-            return self._json({"version": VERSION + (f" + 🛡 ตรวจเนื้อหา {content_check.CONTENT_VERSION}" if CONTENT_CHECK else ""), "mode": STATE["mode"], "recent": load_settings().get("recent", []),
+            return self._json({"version": VERSION, "edition": CONTENT_EDITION, "mode": STATE["mode"], "recent": load_settings().get("recent", []),
                                "auto_update": load_settings().get("auto_update", True),
                                "loaded": p is not None, "pending_open": pend})
         if path == "/api/project":
@@ -689,7 +686,7 @@ class Handler(BaseHTTPRequestHandler):
             if not b.get("force") and not s.get("auto_update", True):
                 return {"ok": False, "skip": True}
             if b.get("force") or "upd" not in STATE:
-                STATE["upd"] = updater.check(VERSION, content_check.CONTENT_VERSION if CONTENT_CHECK else None)
+                STATE["upd"] = updater.check(VERSION)
             return STATE["upd"]
         if path == "/api/update_download":
             import updater
@@ -750,8 +747,8 @@ class Handler(BaseHTTPRequestHandler):
             p.set_check_ok(b.get("ids") or [], bool(b.get("on", True)))
             p.save()
             return {"check_ok": p.check_ok_ids()}
-        if path in ("/api/content", "/api/content_report") and CONTENT_CHECK:
-            # 🛡 ตรวจเนื้อหาสุ่มเสี่ยง (เฉพาะเวอร์ชันแยก)
+        if path in ("/api/content", "/api/content_report"):
+            # 🛡 ตรวจเนื้อหาสุ่มเสี่ยง
             with p.lock:
                 chk = getattr(p, "content", None)
                 if chk is None:

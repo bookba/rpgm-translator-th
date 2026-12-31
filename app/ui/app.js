@@ -72,6 +72,7 @@ async function init() {
   const st = await api("/api/state");
   S.mode = st.mode;
   $("#verLine").textContent = `เวอร์ชัน ${st.version} · ${st.mode === "window" ? "หน้าต่างโปรแกรม" : "โหมดเบราว์เซอร์"}`;
+  if (st.edition) $$(".brand").forEach((b) => b.insertAdjacentHTML("beforeend", ` <span class="ct-ed">🛡 ตรวจเนื้อหา</span>`));
   renderRecent(st.recent);
   if (st.pending_open) await openGame(st.pending_open);
   else if (st.loaded) await loadProject();
@@ -517,7 +518,7 @@ function rowEl(e) {
   const ta = $("textarea", r);
   if (e.tr) ta.classList.add("done");
   showWarns(e, r);
-  if (window.ContentHook) ContentHook.row(e, r);  // 🛡 เฉพาะเวอร์ชันแยก
+  if (window.ContentHook) ContentHook.row(e, r);  // 🛡 ตรวจเนื้อหา
   return r;
 }
 function sameCount(e) { return S.same ? (S.same.get(e.o) || []).length : 0; }

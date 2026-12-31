@@ -1,6 +1,6 @@
 "use strict";
 // ======================================================================
-//  🛡 ตรวจเนื้อหาสุ่มเสี่ยง (โหลดเฉพาะเวอร์ชันแยก ดู app/content.py)
+//  🛡 ตรวจเนื้อหาสุ่มเสี่ยง (ดู app/content.py)
 // ======================================================================
 const Content = { map: new Map(), res: null, timer: 0, seq: 0, done: 0 };
 
@@ -126,9 +126,8 @@ async function openContent() {
   render();
 }
 
-// ปุ่มบนแถบเครื่องมือ + เมนู + ชื่อเวอร์ชัน
+// ปุ่มบนแถบเครื่องมือ
 $("#btnCheck").insertAdjacentHTML("afterend", `<button class="btn" id="btnContent" title="หาข้อความที่มีเนื้อหาสุ่มเสี่ยง (ทางเพศ ผู้เยาว์ ความรุนแรง ยาเสพติด ศาสนา/การเมือง ฯลฯ)">🛡 ตรวจเนื้อหา</button>`);
 $("#btnContent").onclick = openContent;
-$$(".brand").forEach((b) => b.insertAdjacentHTML("beforeend", ` <span class="ct-ed">🛡 ตรวจเนื้อหา</span>`));
 window.ContentHook = Content;
 if (S.proj) Content.loaded();  // เปิดเกมไปแล้วก่อนไฟล์นี้โหลดเสร็จ
