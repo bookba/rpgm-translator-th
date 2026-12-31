@@ -87,7 +87,8 @@ def run_webview(url: str, server) -> bool:
     state = server.STATE
     failed = {"v": False}
     try:
-        window = webview.create_window("RPGM Translator TH - โปรแกรมแปลเกม RPG Maker", url,
+        window = webview.create_window("RPGM Translator TH - โปรแกรมแปลเกม RPG Maker"
+                                       + (" [🛡 ตรวจเนื้อหา]" if server.CONTENT_CHECK else ""), url,
                                        width=1360, height=860, min_size=(900, 600), text_select=True)
     except Exception:  # noqa: BLE001
         log("create_window failed:\n" + traceback.format_exc())

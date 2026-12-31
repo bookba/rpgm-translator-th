@@ -12,6 +12,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import content
 import core
 import rpgmaker
 
@@ -21,6 +22,7 @@ UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
 VERSION = "1.9.0"
 IS_WIN = os.name == "nt"
+CONTENT_CHECK = content.enabled()  # เวอร์ชันแยกที่มี 🛡 ตรวจเนื้อหา (มี edition.json)
 
 STATE = {
     "project": None,        # core.Project
@@ -172,7 +174,7 @@ def job_repack_inner():
     p: core.Project = STATE["project"]
     rpg_repack.log = job_log
     rpg_repack.apply_translation = lambda *a, **k: None
-    rpg_repack.SKIP_COPY_EXT = (".bak", ".tmp", core.PROJECT_FILE, core.PROJECT_FILE + ".tmp")
+    rpg_repack.SKIP_COPY_EXT = (".bak", ".tmp", core.PROJECT_FILE, core.PROJECT_FILE + ".tmp", content.CONTENT_FILE)
     rpg_repack.repack(p.root)
     exe = find_th_exe(p) or rpg_repack.find_runtime_in_place(p.app_dir)
     check_thai_fix(exe)
@@ -566,7 +568,11 @@ class Handler(BaseHTTPRequestHandler):
             if not fp.startswith(UI_DIR) or not os.path.isfile(fp):
                 return self._send(404, b"not found", "text/plain")
             with open(fp, "rb") as f:
-                return self._send(200, f.read(), MIME.get(os.path.splitext(fp)[1], "application/octet-stream"))
+                data = f.read()
+            if CONTENT_CHECK and path == "/ui/index.html":
+                app_js = b'<script src="/ui/app.js"></script>'
+                data = data.replace(app_js, app_js + b'\n<script src="/ui/content.js"></script>')
+            return self._send(200, data, MIME.get(os.path.splitext(fp)[1], "application/octet-stream"))
         if path.startswith("/fonts/"):
             fp = os.path.normpath(os.path.join(TOOL_DIR, "fonts", os.path.basename(path)))
             if os.path.isfile(fp):
@@ -579,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
             p = STATE["project"]
             pend = STATE.get("pending_open")
             STATE["pending_open"] = None
-            return self._json({"version": VERSION, "mode": STATE["mode"], "recent": load_settings().get("recent", []),
+            return self._json({"version": VERSION + (f" + 🛡 ตรวจเนื้อหา {content.CONTENT_VERSION}" if CONTENT_CHECK else ""), "mode": STATE["mode"], "recent": load_settings().get("recent", []),
                                "auto_update": load_settings().get("auto_update", True),
                                "loaded": p is not None, "pending_open": pend})
         if path == "/api/project":
@@ -682,7 +688,7 @@ class Handler(BaseHTTPRequestHandler):
             if not b.get("force") and not s.get("auto_update", True):
                 return {"ok": False, "skip": True}
             if b.get("force") or "upd" not in STATE:
-                STATE["upd"] = updater.check(VERSION)
+                STATE["upd"] = updater.check(VERSION, content.CONTENT_VERSION if CONTENT_CHECK else None)
             return STATE["upd"]
         if path == "/api/update_download":
             import updater
@@ -743,6 +749,22 @@ class Handler(BaseHTTPRequestHandler):
             p.set_check_ok(b.get("ids") or [], bool(b.get("on", True)))
             p.save()
             return {"check_ok": p.check_ok_ids()}
+        if path in ("/api/content", "/api/content_report") and CONTENT_CHECK:
+            # 🛡 ตรวจเนื้อหาสุ่มเสี่ยง (เฉพาะเวอร์ชันแยก)
+            with p.lock:
+                chk = getattr(p, "content", None)
+                if chk is None:
+                    chk = p.content = content.Checker(p)
+            if path == "/api/content_report":
+                d = os.path.join(p.app_dir, "translation_export")
+                os.makedirs(d, exist_ok=True)
+                fp = os.path.join(d, "content_report.csv")
+                return {"count": chk.report(fp), "path": fp, "dir": d}
+            if "cfg" in b:
+                chk.set_cfg(b["cfg"] or {})
+            if "ok" in b:
+                chk.set_ok(b["ok"] or [], bool(b.get("on", True)))
+            return chk.scan()
         if path == "/api/autofix":
             # 🩺 ตรวจคำแปล > ซ่อมอัตโนมัติ: ใส่โค้ดเกมกลับ ลบขยะ ใช้คำในสมุดคำ
             terms = p.terms()

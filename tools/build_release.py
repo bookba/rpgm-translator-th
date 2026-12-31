@@ -17,6 +17,8 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOP = "RPGMTranslator"
+# เวอร์ชันแยกที่มี 🛡 ตรวจเนื้อหา: โค้ดชุดเดียวกัน ต่างกันที่มี edition.json (ตัวอัปเดตไม่แตะไฟล์นี้)
+TOP_CONTENT = "RPGMTranslator_ContentCheck"
 SKIP_DIRS = {"__pycache__"}
 
 
@@ -34,19 +36,23 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--python", required=True)
     ap.add_argument("--lib", required=True)
+    ap.add_argument("--content-check", action="store_true", help="สร้างเวอร์ชันแยกที่มี 🛡 ตรวจเนื้อหาสุ่มเสี่ยง")
     a = ap.parse_args()
+    top = TOP_CONTENT if a.content_check else TOP
     ver = re.search(r'^VERSION = "([^"]+)"', open(os.path.join(ROOT, "app", "server.py"), encoding="utf-8").read(), re.M)[1]
     os.makedirs(os.path.join(ROOT, "dist"), exist_ok=True)
-    out = os.path.join(ROOT, "dist", "RPGMTranslator.zip")
+    out = os.path.join(ROOT, "dist", top + ".zip")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        add_tree(z, os.path.join(ROOT, "app"), f"{TOP}/app")
-        add_tree(z, a.python, f"{TOP}/python")
-        add_tree(z, a.lib, f"{TOP}/lib")
+        add_tree(z, os.path.join(ROOT, "app"), f"{top}/app")
+        add_tree(z, a.python, f"{top}/python")
+        add_tree(z, a.lib, f"{top}/lib")
         for fn in os.listdir(ROOT):
             if fn.endswith(".bat"):
-                z.write(os.path.join(ROOT, fn), f"{TOP}/{fn}")
+                z.write(os.path.join(ROOT, fn), f"{top}/{fn}")
+        if a.content_check:
+            z.writestr(f"{top}/edition.json", '{"content_check": true}\n')
         readme = open(os.path.join(ROOT, "README_TH.txt"), encoding="utf-8-sig").read().replace("\r\n", "\n")
-        z.writestr(f"{TOP}/README_TH.txt", "﻿" + readme.replace("\n", "\r\n"))
+        z.writestr(f"{top}/README_TH.txt", "﻿" + readme.replace("\n", "\r\n"))
     print(f"v{ver} -> {out} ({os.path.getsize(out) / 1048576:.1f} MB)")
 
 

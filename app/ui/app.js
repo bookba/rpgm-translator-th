@@ -191,6 +191,7 @@ async function loadProject() {
   const first = p.groups.find((g) => (S.tab === "dialog" ? g.kind !== "other" : g.kind === "other"));
   if (first) showGroup(first.id);
   updateOverall();
+  if (window.ContentHook) ContentHook.loaded();
 }
 
 // ------------------------------------------------------------------ แถบซ้าย
@@ -516,6 +517,7 @@ function rowEl(e) {
   const ta = $("textarea", r);
   if (e.tr) ta.classList.add("done");
   showWarns(e, r);
+  if (window.ContentHook) ContentHook.row(e, r);  // 🛡 เฉพาะเวอร์ชันแยก
   return r;
 }
 function sameCount(e) { return S.same ? (S.same.get(e.o) || []).length : 0; }
@@ -797,6 +799,7 @@ async function flushSave() {
 }
 function renderTreeSoon() { clearTimeout(S.treeT); S.treeT = setTimeout(renderTree, 300); }
 function updateOverall() {
+  if (window.ContentHook) ContentHook.changed();
   const [d, t] = groupStats(S.entries);
   const pct = t ? (d * 100) / t : 0;
   $("#overallBar").style.width = pct + "%";
