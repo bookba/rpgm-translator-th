@@ -23,7 +23,7 @@
 | `app/rpgmaker.py` | อ่าน/เขียนไฟล์ data ของ RPG Maker |
 | `app/fit.py` | ตัดคำไทย + จัดข้อความให้พอดีกล่อง |
 | `app/mt.py`, `app/llm.py`, `app/translate.py` | Google / Claude / AI แบบ OpenAI-compatible |
-| `app/content.py`, `app/ui/content.js` | 🛡 ตรวจเนื้อหาสุ่มเสี่ยง (ทำงานเฉพาะเวอร์ชันแยกที่มี `edition.json`) |
+| `app/content.py`, `app/ui/content.js` | 🛡 ตรวจเนื้อหาสุ่มเสี่ยง |
 | `app/updater.py` | ตรวจและติดตั้งอัปเดตจาก GitHub Releases |
 | `app/gamefix/` | ฟอนต์ไทยและปลั๊กอินที่ใส่ลงเกม |
 | `app/ui/` | หน้าโปรแกรม (HTML/JS/CSS) |
@@ -43,10 +43,8 @@
 
 ## เวอร์ชันแยก 🛡 ตรวจเนื้อหา
 
-โค้ดชุดเดียวกับเวอร์ชันปกติ ต่างกันที่มีไฟล์ `edition.json` (`{"content_check": true}`) ข้างโฟลเดอร์ `app/`
-ถ้าไม่มีไฟล์นี้ ปุ่มและ API ของระบบตรวจเนื้อหาจะไม่ทำงาน สร้าง zip ด้วย `tools/build_release.py --content-check`
-
-แก้เฉพาะระบบตรวจเนื้อหา: เพิ่ม `CONTENT_VERSION` ใน `app/content.py` อย่างเดียว (ผู้ใช้เวอร์ชันปกติจะไม่เห็นอัปเดต)
+ตั้งแต่ v1.12.0 เวอร์ชันปกติมีระบบนี้แล้ว เวอร์ชันแยก (มี `edition.json` ข้าง `app/`) ต่างกันแค่ป้ายชื่อ และอัปเดตจาก `main` ตาม `VERSION` เหมือนกัน
+ห้ามลบ `CONTENT_VERSION` ใน `app/content.py` เพราะเวอร์ชันแยกรุ่นเก่าใช้ตรวจก่อนอัปเดต
 
 ## สัญญาอนุญาตของส่วนที่นำมาใช้
 

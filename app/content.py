@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
-"""🛡 ตรวจเนื้อหาสุ่มเสี่ยง (เฉพาะเวอร์ชันแยกที่มี edition.json ข้างโฟลเดอร์ app)
+"""🛡 ตรวจเนื้อหาสุ่มเสี่ยง
 
 หาจากรายการคำ (ญี่ปุ่น / อังกฤษ / ไทย) ทั้งในต้นฉบับและคำแปล ทำงานในเครื่อง ไม่ส่งข้อความออกไปไหน
 ทำแค่ "ทำเครื่องหมาย" ไม่แก้และไม่ลบข้อความ ผลตรวจ/การตั้งค่าเก็บแยกจากไฟล์คำแปล (translation_th.content.json)
-เวอร์ชันปกติเปิดเกมเดียวกันได้ตามเดิม
 """
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ import core
 import fit
 from history import text_hash
 
-CONTENT_VERSION = "1.1.0"
+CONTENT_VERSION = "1.1.0"   # ห้ามลบ: เวอร์ชันแยกรุ่นเก่า (ก่อน v1.12.0) อ่านบรรทัดนี้ก่อนยอมอัปเดต
 CONTENT_FILE = "translation_th.content.json"
 EDITION_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "edition.json")
 NEAR = 15   # คำบ่งบอกอายุ ต้องอยู่ห่างจากเนื้อหาทางเพศในฉากเดียวกันไม่เกินกี่ข้อความ
@@ -107,7 +106,8 @@ _LATIN_RE = re.compile(r"[A-Za-z]")
 _THAI_RUN = re.compile(r"[\u0e00-\u0e7f]+")
 
 
-def enabled() -> bool:
+def is_edition() -> bool:
+    """เป็นเวอร์ชันแยก RPGMTranslator_ContentCheck ไหม (ใช้แสดงป้ายชื่อเท่านั้น)"""
     try:
         with open(EDITION_FILE, encoding="utf-8-sig") as f:
             return bool(json.load(f).get("content_check"))
