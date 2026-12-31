@@ -191,6 +191,7 @@ async function loadProject() {
   setTab(S.tab);
   const first = p.groups.find((g) => (S.tab === "dialog" ? g.kind !== "other" : g.kind === "other"));
   if (first) showGroup(first.id);
+  updateSrcBtn();
   updateOverall();
   if (window.ContentHook) ContentHook.loaded();
 }
@@ -408,7 +409,7 @@ function currentEntries() {
   if (v.type === "ids") return v.ids.map((i) => S.entries[i]).filter(Boolean);
   if (v.type === "search") {
     const q = v.q.toLowerCase();
-    return S.entries.filter((e) => e.o.toLowerCase().includes(q) || (e.tr || "").toLowerCase().includes(q) || (e.sp || "").toLowerCase().includes(q));
+    return S.entries.filter((e) => e.o.toLowerCase().includes(q) || (e.ro || "").toLowerCase().includes(q) || (e.tr || "").toLowerCase().includes(q) || (e.sp || "").toLowerCase().includes(q));
   }
   const list = S.byGroup[v.gid] || [];
   if (v.type === "sub") return list.filter((e) => e.id >= v.first && e.id < v.first + v.count);
@@ -512,14 +513,85 @@ function rowEl(e) {
       ${lbl ? `<span class="lbl" title="${esc(lbl)}">${esc(lbl)}</span>` : ""}
       <button class="btn small gone" title="แปลข้อความนี้ด้วย Google (ใช้คำจากสมุดคำ 📖)">🌐 Google</button>
       <button class="btn small gone hist" title="ดูคำแปลเวอร์ชันก่อนของข้อความนี้ และกลับไปใช้ได้">🕘 ประวัติ</button>
+      <button class="btn small gone srced" title="แก้ต้นฉบับที่ใช้แปล (ไฟล์เกมไม่เปลี่ยน) แล้วกลับมาหาได้ที่ปุ่ม ✏️ ต้นฉบับที่แก้">✏️ แก้ต้นฉบับ</button>
     </div>
-    <div class="orig">${hlCodes(e.o)}<button class="btn small copy" title="คัดลอกต้นฉบับไปช่องคำแปล">→</button>${sameCount(e) > 1 ? `<button class="btn small same" title="ใช้คำแปลในช่องนี้กับทุกข้อความที่ต้นฉบับเหมือนกันทุกตัวอักษร (ถ้าช่องคำแปลว่าง = ใช้ต้นฉบับ ไม่ต้องแปล)">≡ ทั้งหมด ${sameCount(e)}</button>` : ""}</div>
+    <div class="orig${e.ro !== undefined ? " edited" : ""}">${hlCodes(e.o)}${srcWas(e)}<button class="btn small copy" title="คัดลอกต้นฉบับไปช่องคำแปล">→</button>${sameCount(e) > 1 ? `<button class="btn small same" title="ใช้คำแปลในช่องนี้กับทุกข้อความที่ต้นฉบับเหมือนกันทุกตัวอักษร (ถ้าช่องคำแปลว่าง = ใช้ต้นฉบับ ไม่ต้องแปล)">≡ ทั้งหมด ${sameCount(e)}</button>` : ""}</div>
     <div class="trcell"><textarea rows="1" spellcheck="false" placeholder="พิมพ์คำแปล...">${esc(e.tr || "")}</textarea><div class="warns"></div></div>`;
   const ta = $("textarea", r);
   if (e.tr) ta.classList.add("done");
   showWarns(e, r);
   if (window.ContentHook) ContentHook.row(e, r);  // 🛡 ตรวจเนื้อหา
   return r;
+}
+// ------------------------------------------------------------------ ✏️ แก้ต้นฉบับ
+// e.o = ต้นฉบับที่ใช้แปล, e.ro = ต้นฉบับในเกม (มีเฉพาะข้อความที่แก้), e.rt = เวลา, e.rv = คำแปลตอนที่แก้
+function srcWas(e) {
+  if (e.ro === undefined) return "";
+  const t = e.rt ? new Date(e.rt * 1000).toLocaleString("th-TH", { dateStyle: "medium", timeStyle: "short" }) : "";
+  return `<div class="src-was"><b>✏️ แก้ต้นฉบับแล้ว</b> ${esc(t)} · เดิม:\n${hlCodes(e.ro)}</div>`;
+}
+function srcStale(e) { return e.ro !== undefined && !!e.rv && e.tr === e.rv; }
+function srcEdited() { return S.entries.filter((e) => e.ro !== undefined); }
+function updateSrcBtn() {
+  const n = srcEdited().length;
+  $("#btnSrcEd").classList.toggle("hidden", !n);
+  $("#btnSrcEd").textContent = `✏️ ต้นฉบับที่แก้ (${n})`;
+}
+function showSrcEdited() {
+  const l = srcEdited();
+  if (!l.length) { toast("ยังไม่เคยแก้ต้นฉบับในเกมนี้ ชี้ที่ข้อความแล้วกด ✏️ แก้ต้นฉบับ", "", 5000); return; }
+  $("#searchInput").value = "";
+  showIdsView(l.map((e) => e.id), "✏️ ต้นฉบับที่เคยแก้ (ทั้งเกม)");
+}
+function closeSrcEdit() { const b = $("#srcBox"); if (b) b.remove(); }
+function openSrcEdit(id) {
+  const e = S.entries[id];
+  closeSrcEdit();
+  const box = document.createElement("div");
+  box.id = "srcBox";
+  box.className = "modal";
+  box.innerHTML = `<div class="modal-box hist-box"><div class="modal-head"><h2>✏️ แก้ต้นฉบับ #${id}</h2><button class="btn icon" data-do="close" title="ปิด">✕</button></div>
+    <div class="modal-body"><div class="muted small">ต้นฉบับในเกม</div><div class="orig hist-txt">${hlCodes(e.ro ?? e.o)}</div>
+      <div class="muted small">ต้นฉบับที่จะใช้แปล (Google / AI / Export ใช้ข้อความนี้ · ไฟล์เกมไม่เปลี่ยน)</div>
+      <textarea id="srcText" spellcheck="false" rows="4">${esc(e.o)}</textarea></div>
+    <div class="modal-foot">${e.ro !== undefined ? `<button class="btn" data-do="reset">↩ คืนต้นฉบับเดิม</button>` : ""}
+      <button class="btn" data-do="google" title="บันทึกแล้วให้ Google แปลข้อความนี้ใหม่ (ทับคำแปลเดิม ดูอันเก่าได้ที่ 🕘 ประวัติ)">🌐 บันทึกแล้วแปลด้วย Google</button>
+      <button class="btn primary" data-do="save" title="Ctrl+Enter">บันทึก</button></div></div>`;
+  document.body.appendChild(box);
+  const ta = $("#srcText", box);
+  ta.focus();
+  const save = async (text, google) => {
+    const btns = $$("button", box);
+    btns.forEach((b) => (b.disabled = true));
+    try {
+      await flushSave();  // ให้โปรแกรมรู้คำแปลล่าสุดก่อน จะได้บอกถูกว่าแปลก่อนหรือหลังแก้ต้นฉบับ
+      applySource(await api("/api/source", { id, text }));
+    } catch (er) { toast("แก้ต้นฉบับไม่สำเร็จ: " + er.message, "err"); btns.forEach((b) => (b.disabled = false)); return; }
+    box.remove();
+    const row = $(`#list .row[data-id="${id}"]`);
+    if (google && row) { row._ow = Date.now(); googleOne(row, $(".gone", row)); }
+  };
+  box.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.ctrlKey && !$(".primary", box).disabled) { ev.preventDefault(); save(ta.value); } });
+  box.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    if (b.dataset.do === "close") closeSrcEdit();
+    else if (b.dataset.do === "reset") save("");
+    else save(ta.value, b.dataset.do === "google");
+  });
+}
+function applySource(r) {
+  const e = S.entries[r.id];
+  const old = S.same.get(e.o) || [];
+  S.same.set(e.o, old.filter((i) => i !== e.id));
+  S.same.set(r.o, [...(S.same.get(r.o) || []), e.id]);
+  e.o = r.o;
+  for (const k of ["ro", "rt", "rv"]) { if (r[k] === undefined) delete e[k]; else e[k] = r[k]; }
+  S.checkOk && S.checkOk.delete(e.id);
+  const row = $(`#list .row[data-id="${e.id}"]`);
+  if (row) { const nr = rowEl(e); row.replaceWith(nr); autosize($("textarea", nr)); }
+  updateSrcBtn();
+  updateOverall();
 }
 function sameCount(e) { return S.same ? (S.same.get(e.o) || []).length : 0; }
 // ใช้คำแปลเดียวกันกับทุกข้อความที่ต้นฉบับเหมือนกัน (ช่องว่าง = คงต้นฉบับ)
@@ -555,6 +627,7 @@ const CHECK_KINDS = {
   junk: { sev: "bad", fix: true, name: "ขยะจาก AI", tip: "หัว <<<12>>> หรือ ``` ที่ติดมาจากคำตอบ AI" },
   codex: { sev: "bad", fix: false, name: "โค้ดเกินมา", tip: "มีโค้ดที่ต้นฉบับไม่มี (AI แต่งเพิ่มหรือแก้ตัวเลขในโค้ด) อาจทำให้สี/ชื่อผิด" },
   bsl: { sev: "", fix: true, name: "มี \\ ที่ไม่ใช่โค้ด", tip: "เกมจะกลืนตัว \\ ทิ้ง ข้อความอาจแสดงผิด" },
+  src: { sev: "", fix: false, name: "แก้ต้นฉบับแล้ว ยังไม่ได้แปลใหม่", tip: "คำแปลนี้ทำไว้ก่อนแก้ต้นฉบับ ✏️ กด 🔁 แปลใหม่ หรือ 👌 ถ้าคำแปลเดิมใช้ได้อยู่แล้ว" },
   cjk: { sev: "", fix: false, name: "ยังมีภาษาญี่ปุ่น/จีนเหลือ", tip: "แปลไม่ครบ มีคานะ/คันจิค้างอยู่ในคำแปล" },
   same: { sev: "", fix: false, name: "ยังเป็นต้นฉบับ", tip: "คำแปลเหมือนต้นฉบับทุกตัวอักษร (ยังไม่ได้แปล)" },
   num: { sev: "", fix: false, name: "ตัวเลขไม่ตรง", tip: "ตัวเลขในต้นฉบับไม่อยู่ในคำแปล (ถ้าเขียนเป็นคำแล้วก็ไม่เป็นไร)" },
@@ -580,6 +653,7 @@ function checkEntry(e, withFit = true) {
   const tr = e.tr || "";
   if (!tr || (S.checkOk && S.checkOk.has(e.id))) return w;
   const add = (k, msg) => w.push([CHECK_KINDS[k].sev, msg || CHECK_KINDS[k].name, k]);
+  if (srcStale(e)) add("src");
   const codes = (e.o.match(CODE_RE) || []);
   const trCodesRaw = tr.replace(new RegExp(JUNK_RE1.source, "gm"), "").match(CODE_RE) || [];
   const trCodes = trCodesRaw.map(ck);
@@ -735,6 +809,8 @@ function onListClick(ev) {
   if (fw) { fitPreview(S.entries[+fw.closest(".row").dataset.id]); return; }
   const hb = ev.target.closest(".hist");
   if (hb) { openHistory(+hb.closest(".row").dataset.id); return; }
+  const se = ev.target.closest(".srced");
+  if (se) { openSrcEdit(+se.closest(".row").dataset.id); return; }
   const g = ev.target.closest(".gone");
   if (g) { googleOne(g.closest(".row"), g); return; }
   const sm = ev.target.closest(".same");
@@ -828,7 +904,7 @@ async function openHistory(id) {
   box.className = "modal";
   const when = (v) => v.t ? new Date(v.t * 1000).toLocaleString("th-TH", { dateStyle: "medium", timeStyle: "short" }) : "ก่อนเริ่มเก็บประวัติ";
   box.innerHTML = `<div class="modal-box hist-box"><div class="modal-head"><h2>🕘 ประวัติคำแปล #${id}</h2><button class="btn icon" data-x="1" title="ปิด">✕</button></div>
-    <div class="modal-body"><div class="muted small">ต้นฉบับ</div><div class="orig hist-txt">${hlCodes(e.o)}</div>
+    <div class="modal-body"><div class="muted small">ต้นฉบับ</div><div class="orig hist-txt">${hlCodes(e.o)}${srcWas(e)}</div>
     ${vs.length ? vs.map((v, i) => `<div class="hist-v${v.cur ? " cur" : ""}">
       <div class="hist-h"><span class="small">${v.cur ? "<b>ใช้อยู่ตอนนี้</b> · " : ""}<span class="muted">${esc(when(v))}${v.s ? " · " + esc(HIST_SRC[v.s] || "🤖 " + v.s) : ""}</span></span>
         ${v.cur || !v.x ? "" : `<button class="btn small" data-use="${i}">↩ ใช้คำแปลนี้</button>`}</div>
@@ -1573,6 +1649,7 @@ async function onMore(act) {
   if (act === "settings") return openSettings();
   if (act === "glossary") return openGlossary();
   if (act === "voices") return openVoices();
+  if (act === "srcedited") return showSrcEdited();
   if (act === "issues") return openIssues();
   if (act === "check") return openCheck();
   if (act === "help") return openHelp();
@@ -1634,7 +1711,8 @@ function openHelp() {
     เกมที่แพ็กไว้ใน .exe ไฟล์เดียว ต้องแตกไฟล์ออกมาก่อน (ต้องมีโฟลเดอร์ <code>www\\data</code> หรือ <code>data</code>)</p>
     <h3>2. แปล / แก้คำแปล</h3>
     <ul><li><b>🩺 ตรวจคำแปล</b> หาโค้ดเกมที่หาย (\\N[1] \\C[2] ...), ⟦1⟧ ค้าง, ขยะจาก AI, ภาษาญี่ปุ่นที่ยังเหลือ, ตัวเลขไม่ตรง ฯลฯ กด 🔧 ซ่อมอัตโนมัติ หรือ 🔁 แปลใหม่เฉพาะข้อความที่มีปัญหา หรือพิมพ์แก้ในตารางได้เลย</li>
-    <li><b>🕘 ประวัติ</b> (ที่หัวข้อความแต่ละอัน และในหน้าต่างตรวจคำแปล) ดูคำแปลเวอร์ชันก่อน พร้อมเวลาและที่มา กด ↩ เพื่อกลับไปใช้</li><li>แท็บ <b>บทสนทนา / ฉาก</b> แบ่งตามแผนที่ และ event ในแผนที่ (กด ▶ เพื่อดู event ย่อย) รวมถึงเหตุการณ์ส่วนกลางและฉากต่อสู้</li>
+    <li><b>🕘 ประวัติ</b> (ที่หัวข้อความแต่ละอัน และในหน้าต่างตรวจคำแปล) ดูคำแปลเวอร์ชันก่อน พร้อมเวลาและที่มา กด ↩ เพื่อกลับไปใช้</li>
+    <li><b>✏️ แก้ต้นฉบับ</b> (ที่หัวข้อความแต่ละอัน) แก้ข้อความที่จะส่งไปแปล ไฟล์เกมไม่เปลี่ยน กลับมาดูทั้งหมดที่เคยแก้ได้ที่ปุ่ม <b>✏️ ต้นฉบับที่แก้</b> ข้างช่องค้นหา</li><li>แท็บ <b>บทสนทนา / ฉาก</b> แบ่งตามแผนที่ และ event ในแผนที่ (กด ▶ เพื่อดู event ย่อย) รวมถึงเหตุการณ์ส่วนกลางและฉากต่อสู้</li>
     <li>แท็บ <b>ข้อความอื่นๆ</b> แบ่งเป็นหมวด ตัวละคร อาชีพ สกิล ไอเท็ม อาวุธ ชุดเกราะ ศัตรู สถานะ ระบบ/เมนู ปลั๊กอิน</li>
     <li>พิมพ์คำแปลในช่องขวา บันทึกอัตโนมัติ · <code>Ctrl+Enter</code> หรือ <code>Alt+↓</code> ไปช่องถัดไป · ปุ่ม → คัดลอกต้นฉบับ</li>
     <li>ข้อความในกรอบสีม่วงคือโค้ดควบคุม ห้ามแปล (เช่น <code>\\C[2]</code> สี, <code>\\N[1]</code> ชื่อตัวละคร) ต้องคงไว้ในคำแปล ถ้าหายจะมีคำเตือนสีแดง</li>
@@ -2137,6 +2215,7 @@ function bindStatic() {
     renderList();
   }));
   $("#searchInput").addEventListener("input", onSearch);
+  $("#btnSrcEd").onclick = showSrcEdited;
   $("#btnReplace").onclick = () => $("#replaceBar").classList.toggle("hidden");
   $("#btnDoReplace").onclick = doReplace;
   $("#btnExport").onclick = () => openExport();
@@ -2151,6 +2230,7 @@ function bindStatic() {
   $("#modalClose").onclick = closeModal;
   $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("#srcBox")) { closeSrcEdit(); return; }
     if (e.key === "Escape" && $("#histBox")) { closeHistory(); return; }
     if (e.key === "Escape" && e.target.closest && e.target.closest("#chkList textarea")) { e.target.blur(); return; }
     if (e.key === "Escape" && !$("#modal").classList.contains("hidden")) closeModal();

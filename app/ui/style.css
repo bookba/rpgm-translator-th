@@ -290,3 +290,8 @@ input, select { padding: 4px 9px; }
 .ct-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 8px; }
 .ct-two textarea { display: block; width: 100%; resize: vertical; }
 .ct-seg { display: inline-flex; margin: 8px 0; }
+/* ✏️ แก้ต้นฉบับ */
+.orig.edited { border-left: 3px solid var(--accent); }
+.src-was { margin-top: 6px; padding-top: 5px; border-top: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
+.src-was b { color: var(--accent); }
+#srcText { width: 100%; min-height: 110px; resize: vertical; line-height: 1.75; margin-top: 4px; }

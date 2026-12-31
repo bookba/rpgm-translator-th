@@ -398,6 +398,11 @@ def loc_key(rel: str, loc: dict) -> str:
     return rel.replace("\\", "/") + "|" + json.dumps(loc, sort_keys=True, ensure_ascii=False)
 
 
+def raw_text(e: dict) -> str:
+    """ข้อความเดิมในไฟล์เกม (e["text"] คือต้นฉบับที่ใช้แปล ซึ่งผู้ใช้อาจแก้ไว้ ✏️)"""
+    return e.get("raw", e["text"])
+
+
 def read_json(fp):
     text, _ = rpgmaker.read_text_file(fp)
     return json.loads(text)
@@ -514,11 +519,14 @@ class Project:
         self.check_ok: dict[str, str] = {}  # key -> คำแปลที่ผู้ใช้กด "ไม่เป็นไร" ใน 🩺 ตรวจคำแปล
         # ผู้พูด -> {"self": แทนตัวเอง, "you": เรียกคนฟัง, "end": คำลงท้าย, "note": นิสัย/วิธีพูด}
         self.voices: dict[str, dict] = {}
+        # ต้นฉบับที่ผู้ใช้แก้ ✏️ key -> {"o": ในเกม, "x": ที่แก้, "t": เวลา, "tr": คำแปลตอนที่แก้}
+        self.src_edit: dict[str, dict] = {}
         self.load_errors: list[str] = []
         self._extract()
         self._load()
+        self._apply_src_edits()
         self.history = history.History(os.path.join(self.app_dir, history.HISTORY_FILE),
-                                       {e["key"]: e["text"] for e in self.entries})
+                                       {e["key"]: raw_text(e) for e in self.entries})
 
     # ------------------------------------------------------------ ดึงข้อความ
     @property
@@ -811,6 +819,8 @@ class Project:
                 self.fit_user = pdata.get("fit") or {}
                 self.check_ok = {k: v for k, v in (pdata.get("check_ok") or {}).items() if isinstance(v, str)}
                 self.voices = clean_voices(pdata.get("voices"))
+                self.src_edit = {k: r for k, r in (pdata.get("src_edit") or {}).items()
+                                 if isinstance(r, dict) and isinstance(r.get("o"), str) and isinstance(r.get("x"), str)}
                 stale = []
                 for key, (orig, tr) in pdata.get("tr", {}).items():
                     if tr:
@@ -838,12 +848,55 @@ class Project:
         if n or getattr(self, "no_words", 0):
             self.save()
 
+    def _apply_src_edits(self) -> None:
+        """ใส่ต้นฉบับที่เคยแก้กลับเข้า entries (อันที่ไม่ตรงกับเกมตอนนี้ยังเก็บไว้ในไฟล์โปรเจกต์)"""
+        by_raw: dict[str, list[dict]] = {}
+        if self.src_edit:
+            for e in self.entries:
+                by_raw.setdefault(e["text"], []).append(e)
+        for key, r in list(self.src_edit.items()):
+            e = self.by_key.get(key)
+            if not e or raw_text(e) != r["o"]:
+                # ข้อความย้ายตำแหน่ง (เกมอัปเดต) -> ย้ายตามถ้ารู้แน่ว่าเป็นอันไหน
+                cand = [x for x in by_raw.get(r["o"], []) if x["key"] not in self.src_edit]
+                if len(cand) != 1:
+                    continue
+                e = cand[0]
+                self.src_edit[e["key"]] = self.src_edit.pop(key)
+            e["raw"], e["text"] = r["o"], r["x"]
+
+    def set_source(self, i: int, text: str) -> dict:
+        """แก้ต้นฉบับที่ใช้แปล (ไฟล์เกมไม่เปลี่ยน) ว่าง / เหมือนในเกม = คืนต้นฉบับเดิม"""
+        with self.lock:
+            e = self.entries[i]
+            k, raw = e["key"], raw_text(e)
+            text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+            if not text.strip() or text == raw:
+                if "raw" in e:
+                    e["text"] = e.pop("raw")
+                    del self.src_edit[k]
+                    self.check_ok.pop(k, None)
+            elif text != e["text"]:
+                e["raw"], e["text"] = raw, text
+                self.src_edit[k] = {"o": raw, "x": text, "t": int(time.time()), "tr": self.tr.get(k, "")}
+                self.check_ok.pop(k, None)
+            return {"id": i, "o": e["text"], **self._src_info(e)}
+
+    def _src_info(self, e: dict) -> dict:
+        """ro = ต้นฉบับในเกม, rt = เวลาที่แก้, rv = คำแปลตอนที่แก้ (ถ้ายังเหมือนเดิม = ยังไม่ได้แปลใหม่)"""
+        if "raw" not in e:
+            return {}
+        r = self.src_edit[e["key"]]
+        return {"ro": e["raw"], "rt": r.get("t") or 0, "rv": r.get("tr") or ""}
+
     def mark_already_thai(self) -> int:
         """ต้นฉบับที่เป็นไทยอยู่แล้ว -> นับว่าแปลแล้ว (คำแปล = ต้นฉบับ) จะได้ไม่ถูกเลือกไปแปล/ส่งออกซ้ำ
         ตอนใส่ลงเกมข้ามให้เอง เพราะคำแปลเท่ากับต้นฉบับ"""
         n = 0
         with self.lock:
             for e in self.entries:
+                if e["key"] in self.src_edit:
+                    continue
                 if not self.tr.get(e["key"]) and already_thai(e["text"]):
                     self.tr[e["key"]] = e["text"]
                     n += 1
@@ -891,8 +944,8 @@ class Project:
             out = {"version": PROJECT_VERSION, "game": self.title, "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
                    "glossary": self.glossary, "fit": self.fit_user,
                    "check_ok": {k: v for k, v in self.check_ok.items() if self.tr.get(k) == v},
-                   "voices": self.voices,
-                   "tr": {k: [self.by_key[k]["text"], v] for k, v in self.tr.items() if k in self.by_key and v}}
+                   "voices": self.voices, "src_edit": self.src_edit,
+                   "tr": {k: [raw_text(self.by_key[k]), v] for k, v in self.tr.items() if k in self.by_key and v}}
             tmp = self.project_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(out, f, ensure_ascii=False, indent=0)
@@ -949,7 +1002,7 @@ class Project:
             "voices": self.voices,
             "fit": self.fit_cfg(), "fit_widths": fit.width_table(),
             "entries": [{"id": e["id"], "g": e["group"], "t": e["t"], "s": e.get("sub", ""), "l": e["label"],
-                         "sp": e["speaker"], "c": e["ctx"], "o": e["text"], "tr": self.tr.get(e["key"], ""),
+                         "sp": e["speaker"], "c": e["ctx"], "o": e["text"], "tr": self.tr.get(e["key"], ""), **self._src_info(e),
                          **({"f": 1} if e.get("face") else {}), **({"sc": 1} if '"code": 405' in e["key"] or '"code":405' in e["key"] else {})}
                         for e in self.entries],
         }
@@ -976,8 +1029,8 @@ class Project:
                 out[o] = t
         for e in self.entries:
             if e["group"] == "actors" and e["key"].endswith('"name"], "t": "field"}') and self.tr.get(e["key"]) \
-                    and len(e["text"]) >= 2 and "/" not in e["text"]:
-                out.setdefault(e["text"], self.tr[e["key"]])
+                    and len(raw_text(e)) >= 2 and "/" not in raw_text(e):
+                out.setdefault(raw_text(e), self.tr[e["key"]])
         return sorted(out.items(), key=lambda x: -len(x[0]))
 
     def terms(self) -> Terms:
@@ -1239,7 +1292,7 @@ class Project:
         for e in self.entries:
             tr = self.tr.get(e["key"])
             by_file.setdefault(e["file"], [])
-            if tr and tr != e["text"]:
+            if tr and tr != raw_text(e):
                 loc = json.loads(e["key"].split("|", 1)[1])
                 by_file[e["file"]].append((loc, tr))
         files_changed = total = 0
