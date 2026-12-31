@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.9.0"
+VERSION = "1.11.1"
 IS_WIN = os.name == "nt"
 CONTENT_CHECK = content.enabled()  # เวอร์ชันแยกที่มี 🛡 ตรวจเนื้อหา (มี edition.json)
 
@@ -490,7 +490,8 @@ def pick_dialog(kind: str, start: str = "") -> str | None:
             t = {"folder": webview.FOLDER_DIALOG, "file": webview.OPEN_DIALOG, "save": webview.SAVE_DIALOG}[kind]
         kw = {}
         if kind == "file":
-            kw["file_types"] = ("ไฟล์คำแปล (*.txt;*.csv;*.json)", "ทุกไฟล์ (*.*)")
+            # ต้องเป็นภาษาอังกฤษ: pywebview ไม่รับสระ/วรรณยุกต์ไทยในชื่อชนิดไฟล์ (ValueError เปิดหน้าต่างไม่ขึ้น)
+            kw["file_types"] = ("Text files (*.txt;*.csv;*.json)", "All files (*.*)")
         if kind == "save":
             kw["save_filename"] = os.path.basename(start) or "export.txt"
             start = os.path.dirname(start)
@@ -788,11 +789,19 @@ class Handler(BaseHTTPRequestHandler):
             return {"changed": {str(k): v for k, v in changes.items()}, "still": still}
         if path == "/api/export":
             ids = b.get("ids")
-            ents = p.select(ids, bool(b.get("only_untranslated")))
             fmt = b.get("fmt", "txt")
+            # ชื่อ / คำที่มีในสมุดคำล้วนๆ โปรแกรมใส่คำแปลเอง ไม่ส่งไปให้ AI แปลซ้ำ
+            with p.lock:
+                filled, known = p.fill_terms(p.select(ids))
+                if filled:
+                    p.set_tr(filled, "gloss")
+                    p.save()
+            ents = p.select(ids, bool(b.get("only_untranslated")))
+            if fmt == "txt":
+                ents = [e for e in ents if e["id"] not in known]
             text = p.export_text(ents, fmt, bool(b.get("with_tr")), b.get("speaker", True),
                                  bool(b.get("mask_codes")))
-            out = {"text": text, "count": len(ents)}
+            out = {"text": text, "count": len(ents), "changed": {str(k): v for k, v in filled.items()}}
             if fmt == "txt":
                 # ชนิดของคำที่ซ่อนเป็น ⟦Wn⟧ (สำหรับคำสั่งถึง AI) ไม่มีคำแปล
                 terms = p.terms()
@@ -895,6 +904,26 @@ class Handler(BaseHTTPRequestHandler):
                 return {"glossary": p.glossary, "changed": {str(k): v for k, v in ch2.items()},
                         "fixed": len(ch2), "miss": miss, "stats": p.term_stats()}
             return {"glossary": p.glossary, "candidates": p.glossary_candidates(), "stats": p.term_stats()}
+        if path == "/api/glossary_export":
+            # คัดลอก / บันทึกสมุดคำเป็นไฟล์ (รายการตามที่เห็นในหน้าต่าง รวมที่ยังไม่กดบันทึก)
+            fmt, fp = b.get("fmt", "txt"), b.get("save_path")
+            if fmt == "table":
+                fmt = "csv" if fp else "tsv"
+            text, n = core.glossary_text(b.get("items") or [], fmt, bool(b.get("note", True)))
+            if fp:
+                os.makedirs(os.path.dirname(fp) or ".", exist_ok=True)
+                with open(fp, "w", encoding="utf-8-sig" if fmt == "csv" else "utf-8", newline="") as f:
+                    f.write(text)
+            return {"text": text, "count": n, "path": fp}
+        if path == "/api/glossary_parse":
+            # อ่านสมุดคำจากข้อความที่วาง / ไฟล์ (ยังไม่บันทึก หน้าต่างสมุดคำรวมรายการให้ดูก่อน)
+            content, fmt = b.get("content") or "", b.get("fmt")
+            if b.get("path"):
+                with open(b["path"], "rb") as f:
+                    content = core.decode_text(f.read())
+                fmt = {".csv": "csv", ".json": "json"}.get(os.path.splitext(b["path"])[1].lower())
+            items, skipped = core.parse_glossary(content, fmt)
+            return {"items": items, "skipped": skipped}
         if path == "/api/voices":
             if "voices" in b:
                 with p.lock:
