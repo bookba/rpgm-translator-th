@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL_DIR = os.path.dirname(HERE)
 UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 IS_WIN = os.name == "nt"
 
 STATE = {
@@ -230,7 +230,7 @@ def job_translate(ids, engine="google", overwrite=False):
         if f is not None:
             filled[e["id"]] = f
     if filled:
-        p.set_tr(filled)
+        p.set_tr(filled, "gloss")
         p.save()
         with JOB_LOCK:
             JOB["changes"].extend([k, v] for k, v in filled.items())
@@ -294,7 +294,7 @@ def job_translate(ids, engine="google", overwrite=False):
             issue(sn, bad, f"{eng_label} ไม่ได้ใช้คำที่คุณกำหนดไว้ในสมุดคำ 📖 (ตรวจด้วยตัวกรอง 'มีคำเตือน')")
 
     def save(changes):
-        p.set_tr(changes)
+        p.set_tr(changes, JOB["active"] or eng_name)
         p.save()
         with JOB_LOCK:
             JOB["changes"].extend([k, v] for k, v in changes.items())
@@ -729,9 +729,16 @@ class Handler(BaseHTTPRequestHandler):
         if not p:
             raise ValueError("ยังไม่ได้เปิดเกม")
         if path == "/api/save":
-            n = p.set_tr(b.get("changes") or {})
+            n = p.set_tr(b.get("changes") or {}, b.get("src") or {})
             p.save()
             return {"saved": n}
+        if path == "/api/history":
+            i = int(b.get("id", -1))
+            if not (0 <= i < len(p.entries)):
+                raise ValueError("ไม่พบข้อความ")
+            with p.lock:
+                k = p.entries[i]["key"]
+                return {"id": i, "versions": p.history.versions(k, p.tr.get(k, ""))}
         if path == "/api/check_ok":
             p.set_check_ok(b.get("ids") or [], bool(b.get("on", True)))
             p.save()
@@ -754,7 +761,7 @@ class Handler(BaseHTTPRequestHandler):
                         changes[i] = new
                     if miss:
                         still.append(i)
-                p.set_tr(changes)
+                p.set_tr(changes, "autofix")
                 p.save()
             return {"changed": {str(k): v for k, v in changes.items()}, "still": still}
         if path == "/api/export":
@@ -850,10 +857,10 @@ class Handler(BaseHTTPRequestHandler):
                         if e["group"] == "actors" and e["key"].endswith('"name"], "t": "field"}') \
                                 and e["text"] in gmap and p.tr.get(e["key"]) != gmap[e["text"]]:
                             changes[e["id"]] = gmap[e["text"]]
-                    p.set_tr(changes)
+                    p.set_tr(changes, "gloss")
                     # ใช้คำที่กำหนดไว้กับคำแปลที่มีอยู่แล้วทั้งเกม (คำแปลเก่าของคำนั้น -> คำใหม่)
                     ch2, miss = p.enforce_terms(old)
-                    p.set_tr(ch2)
+                    p.set_tr(ch2, "gloss")
                     changes.update(ch2)
                     p.save()
                 return {"glossary": p.glossary, "changed": {str(k): v for k, v in changes.items()},
@@ -861,7 +868,7 @@ class Handler(BaseHTTPRequestHandler):
             if b.get("enforce"):
                 with p.lock:
                     ch2, miss = p.enforce_terms()
-                    p.set_tr(ch2)
+                    p.set_tr(ch2, "gloss")
                     p.save()
                 return {"glossary": p.glossary, "changed": {str(k): v for k, v in ch2.items()},
                         "fixed": len(ch2), "miss": miss, "stats": p.term_stats()}

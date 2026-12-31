@@ -263,5 +263,15 @@ input, select { padding: 4px 9px; }
 .issues.chk td { vertical-align: top; }
 .issues.chk .chk-txt { white-space: pre-wrap; max-width: 300px; font-size: 13px; }
 .issues.chk .warns { display: block; margin: 0 0 2px; }
+.trcell-chk { width: 34%; min-width: 220px; }
+.trcell-chk textarea { width: 100%; resize: vertical; min-height: 34px; line-height: 1.75; overflow: hidden; font-size: 13px; }
+.chk-okd { color: var(--ok); }
+/* 🕘 ประวัติคำแปล (ซ้อนบนหน้าต่างอื่น) */
+#histBox { z-index: 85; }
+.hist-box { width: min(640px, 100%); }
+.hist-txt { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
+.hist-v { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
+.hist-v.cur { border-color: var(--ok); }
+.hist-h { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
 .nowrap { white-space: nowrap; }
 .ok-big { font-size: 16px; color: var(--ok); }

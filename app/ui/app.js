@@ -17,6 +17,7 @@ const S = {
   view: null,          // {type:'group'|'sub'|'search', gid, sub, q}
   filter: "all",
   dirty: {},           // id -> คำแปล
+  dirtySrc: {},        // id -> ที่มาของคำแปล (ลงประวัติ) ไม่มี = พิมพ์เอง
   saveTimer: null,
   rendered: 0,
   viewList: [],
@@ -508,6 +509,7 @@ function rowEl(e) {
       ${tt && e.t !== "msg" ? `<span><span class="chip t ${e.t}">${tt}</span></span>` : ""}
       ${lbl ? `<span class="lbl" title="${esc(lbl)}">${esc(lbl)}</span>` : ""}
       <button class="btn small gone" title="แปลข้อความนี้ด้วย Google (ใช้คำจากสมุดคำ 📖)">🌐 Google</button>
+      <button class="btn small gone hist" title="ดูคำแปลเวอร์ชันก่อนของข้อความนี้ และกลับไปใช้ได้">🕘 ประวัติ</button>
     </div>
     <div class="orig">${hlCodes(e.o)}<button class="btn small copy" title="คัดลอกต้นฉบับไปช่องคำแปล">→</button>${sameCount(e) > 1 ? `<button class="btn small same" title="ใช้คำแปลในช่องนี้กับทุกข้อความที่ต้นฉบับเหมือนกันทุกตัวอักษร (ถ้าช่องคำแปลว่าง = ใช้ต้นฉบับ ไม่ต้องแปล)">≡ ทั้งหมด ${sameCount(e)}</button>` : ""}</div>
     <div class="trcell"><textarea rows="1" spellcheck="false" placeholder="พิมพ์คำแปล...">${esc(e.tr || "")}</textarea><div class="warns"></div></div>`;
@@ -529,11 +531,12 @@ function applySame(row) {
     x.tr = tr;
     S.checkOk && S.checkOk.delete(id);
     S.dirty[id] = tr;
+    S.dirtySrc[id] = "same";
     n++;
     const r = $(`.row[data-id="${id}"]`);
     if (r) { const ta = $("textarea", r); ta.value = tr; ta.classList.add("done"); autosize(ta); showWarns(x, r); }
   }
-  if (n) markDirty(e.id, tr);
+  if (n) scheduleSave();
   toast(n ? `ใส่ "${tr.length > 30 ? tr.slice(0, 30) + "…" : tr}" ให้ ${ids.length} ข้อความที่ต้นฉบับเหมือนกันแล้ว` + (tr === e.o ? " (คงต้นฉบับ ไม่ต้องแปล)" : "") : "ทุกข้อความที่เหมือนกันใช้คำนี้อยู่แล้ว", "ok", 5000);
 }
 function autosize(ta) {
@@ -711,6 +714,7 @@ async function googleOne(row, btn) {
     const r = await api("/api/translate_one", { id: e.id });
     ta.value = r.tr;
     ta.dispatchEvent(new Event("input", { bubbles: true }));
+    S.dirtySrc[e.id] = "Google";
     updateOverall(); renderTreeSoon(); updateWhereCount();
   } catch (er) { toast("Google แปลข้อความ #" + e.id + " ไม่ได้: " + er.message, "err", 7000); }
   btn.disabled = false;
@@ -726,6 +730,8 @@ function confirmOverwrite(row) {
 function onListClick(ev) {
   const fw = ev.target.closest(".fitw");
   if (fw) { fitPreview(S.entries[+fw.closest(".row").dataset.id]); return; }
+  const hb = ev.target.closest(".hist");
+  if (hb) { openHistory(+hb.closest(".row").dataset.id); return; }
   const g = ev.target.closest(".gone");
   if (g) { googleOne(g.closest(".row"), g); return; }
   const sm = ev.target.closest(".same");
@@ -757,8 +763,12 @@ function onListFocus(ev) {
 }
 
 // ------------------------------------------------------------------ บันทึก
-function markDirty(id, tr) {
+function markDirty(id, tr, src) {
   S.dirty[id] = tr;
+  if (src) S.dirtySrc[id] = src; else delete S.dirtySrc[id];
+  scheduleSave();
+}
+function scheduleSave() {
   $("#saveState").textContent = "ยังไม่บันทึก...";
   $("#saveState").className = "save-state dirty";
   clearTimeout(S.saveTimer);
@@ -768,16 +778,19 @@ async function flushSave() {
   clearTimeout(S.saveTimer);
   const ch = S.dirty;
   if (!Object.keys(ch).length) return;
+  const src = S.dirtySrc;
   S.dirty = {};
+  S.dirtySrc = {};
   try {
-    await api("/api/save", { changes: ch });
+    await api("/api/save", { changes: ch, src });
     $("#saveState").textContent = "บันทึกแล้ว ✓";
     $("#saveState").className = "save-state";
     updateOverall();
     renderTreeSoon();
     updateWhereCount();
   } catch (e) {
-    Object.assign(S.dirty, ch);
+    S.dirty = { ...ch, ...S.dirty };  // ที่พิมพ์ใหม่ระหว่างบันทึกต้องชนะของเก่า
+    S.dirtySrc = { ...src, ...S.dirtySrc };
     $("#saveState").textContent = "บันทึกไม่สำเร็จ!";
     toast("บันทึกไม่สำเร็จ: " + e.message, "err");
   }
@@ -791,8 +804,48 @@ function updateOverall() {
   updateCheckBadge();
 }
 window.addEventListener("beforeunload", () => {
-  if (Object.keys(S.dirty).length) navigator.sendBeacon && fetch("/api/save", { method: "POST", keepalive: true, headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ changes: S.dirty }) });
+  if (Object.keys(S.dirty).length) navigator.sendBeacon && fetch("/api/save", { method: "POST", keepalive: true, headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ changes: S.dirty, src: S.dirtySrc }) });
 });
+
+// ------------------------------------------------------------------ 🕘 ประวัติคำแปล
+const HIST_SRC = { edit: "✏️ แก้เอง", restore: "↩ กลับไปใช้อันเก่า", same: "≡ ใช้กับทุกข้อความที่เหมือนกัน", replace: "ค้นหา/แทนที่",
+  import: "⬆ Import", autofix: "🔧 ซ่อมอัตโนมัติ", gloss: "📖 สมุดคำ" };
+function closeHistory() { const h = $("#histBox"); if (h) h.remove(); }
+// เปิดซ้อนบนหน้าต่างอื่นได้ (เช่น 🩺 ตรวจคำแปล) โดยหน้าต่างเดิมยังอยู่
+async function openHistory(id) {
+  const e = S.entries[id];
+  if (!e) return;
+  await flushSave();
+  let vs;
+  try { vs = (await api("/api/history", { id })).versions; } catch (er) { toast(er.message, "err"); return; }
+  closeHistory();
+  const box = document.createElement("div");
+  box.id = "histBox";
+  box.className = "modal";
+  const when = (v) => v.t ? new Date(v.t * 1000).toLocaleString("th-TH", { dateStyle: "medium", timeStyle: "short" }) : "ก่อนเริ่มเก็บประวัติ";
+  box.innerHTML = `<div class="modal-box hist-box"><div class="modal-head"><h2>🕘 ประวัติคำแปล #${id}</h2><button class="btn icon" data-x="1" title="ปิด">✕</button></div>
+    <div class="modal-body"><div class="muted small">ต้นฉบับ</div><div class="orig hist-txt">${hlCodes(e.o)}</div>
+    ${vs.length ? vs.map((v, i) => `<div class="hist-v${v.cur ? " cur" : ""}">
+      <div class="hist-h"><span class="small">${v.cur ? "<b>ใช้อยู่ตอนนี้</b> · " : ""}<span class="muted">${esc(when(v))}${v.s ? " · " + esc(HIST_SRC[v.s] || "🤖 " + v.s) : ""}</span></span>
+        ${v.cur || !v.x ? "" : `<button class="btn small" data-use="${i}">↩ ใช้คำแปลนี้</button>`}</div>
+      <div class="hist-txt">${v.x ? hlCodes(v.x) : `<span class="muted">(ลบคำแปล)</span>`}</div></div>`).join("")
+    : `<p class="muted">ข้อความนี้ยังไม่เคยมีคำแปล</p>`}
+    ${vs.length === 1 && vs[0].cur ? `<p class="muted small">ยังไม่มีเวอร์ชันก่อนหน้า จะเริ่มเก็บเมื่อคำแปลนี้ถูกแก้หรือแปลใหม่</p>` : ""}</div></div>`;
+  document.body.appendChild(box);
+  box.addEventListener("mousedown", (ev) => { if (ev.target === box) closeHistory(); });
+  box.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    if (b.dataset.use !== undefined) {
+      const tr = vs[+b.dataset.use].x;
+      applyChanged({ [id]: tr });
+      markDirty(id, tr, "restore");
+      flushSave();
+      toast("กลับไปใช้คำแปลเวอร์ชันนี้แล้ว (อันที่ใช้อยู่ก่อนหน้ายังอยู่ในประวัติ)", "ok");
+    }
+    closeHistory();
+  });
+}
 
 // ------------------------------------------------------------------ modal
 function modal(title, bodyHtml, footHtml = "", wide = false) {
@@ -1011,6 +1064,7 @@ function applyChanged(changed) {
     S.checkOk && S.checkOk.delete(e.id);
     const row = $(`.row[data-id="${id}"]`);
     if (row) { const ta = $("textarea", row); ta.value = tr; ta.classList.toggle("done", !!tr); autosize(ta); showWarns(e, row); }
+    if (S.chkSync) S.chkSync(e.id);
   }
   updateOverall();
   renderTree();
@@ -1302,43 +1356,93 @@ async function openCheck() {
     res.sort((a, b) => sevRank(a) - sevRank(b) || a.e.id - b.e.id);
     render();
   };
-  const sel = () => st.kind ? res.filter((x) => x.w.some((y) => y[2] === st.kind)) : res;
+  const sel = () => res.filter((x) => st.kind ? x.w.some((y) => y[2] === st.kind) : x.w.length);
   const fixable = (x) => x.w.some((y) => CHECK_KINDS[y[2]] && CHECK_KINDS[y[2]].fix);
   const icon = (sev) => sev === "bad" ? "⛔" : sev === "fit" ? "📐" : "⚠";
   const render = () => {
+    res = res.filter((x) => x.w.length);  // ที่แก้จนไม่มีปัญหาแล้ว
+    renderTop();
+    renderRows();
+  };
+  const warnHtml = (x) => x.w.map((y) => `<div class="${y[0] === "bad" ? "warns bad" : "warns"}">${icon(y[0])} ${esc(y[1])}</div>`).join("")
+    || `<div class="chk-okd">✅ ${x.e.tr ? "ไม่มีปัญหาแล้ว" : "ลบคำแปลแล้ว"}</div>`;
+  // หัวข้อ + ปุ่ม (live = กำลังพิมพ์แก้อยู่ ห้ามเปลี่ยนหัวข้อที่เลือกไว้)
+  const renderTop = (live = false) => {
+    const all = res.filter((x) => x.w.length);
     const cnt = {};
-    for (const x of res) for (const k of new Set(x.w.map((y) => y[2]))) cnt[k] = (cnt[k] || 0) + 1;
-    if (st.kind && !cnt[st.kind]) st.kind = "";
+    for (const x of all) for (const k of new Set(x.w.map((y) => y[2]))) cnt[k] = (cnt[k] || 0) + 1;
+    if (!live && st.kind && !cnt[st.kind]) st.kind = "";
     const hidden = S.checkOk.size ? ` <span class="muted small">(ซ่อนที่กด 👌 ไม่เป็นไร ไว้ ${S.checkOk.size} ข้อความ · <a href="#" id="chkUnhide">แสดงอีกครั้ง</a>)</span>` : "";
-    $("#chkKinds", body).innerHTML = !res.length ? `<p class="ok-big">✅ ไม่พบปัญหา${hidden}</p>`
-      : `<button class="chip-k ${st.kind ? "" : "on"}" data-k="">ทั้งหมด <b>${res.length}</b></button>` +
-      Object.keys(CHECK_KINDS).filter((k) => cnt[k]).map((k) => {
+    $("#chkKinds", body).innerHTML = !all.length ? `<p class="ok-big">✅ ไม่พบปัญหา${hidden}</p>`
+      : `<button class="chip-k ${st.kind ? "" : "on"}" data-k="">ทั้งหมด <b>${all.length}</b></button>` +
+      Object.keys(CHECK_KINDS).filter((k) => cnt[k] || k === st.kind).map((k) => {
         const c = CHECK_KINDS[k];
-        return `<button class="chip-k sev-${c.sev || "warn"} ${st.kind === k ? "on" : ""}" data-k="${k}" title="${esc(c.tip)}">${icon(c.sev)} ${esc(c.name)} <b>${cnt[k]}</b></button>`;
+        return `<button class="chip-k sev-${c.sev || "warn"} ${st.kind === k ? "on" : ""}" data-k="${k}" title="${esc(c.tip)}">${icon(c.sev)} ${esc(c.name)} <b>${cnt[k] || 0}</b></button>`;
       }).join("") + hidden;
     const cur = sel();
     const nFix = cur.filter(fixable).length;
     const k = st.kind && CHECK_KINDS[st.kind];
     $("#chkActs", body).innerHTML = !cur.length ? "" : `
-      ${k ? `<div class="muted small">${esc(k.tip)}</div>` : `<div class="muted small">⛔ = ควรแก้ก่อนใส่ลงเกม · ⚠ = น่าสงสัย ลองดูอีกที · กดหัวข้อด้านบนเพื่อดูทีละชนิด</div>`}
+      ${k ? `<div class="muted small">${esc(k.tip)}</div>` : `<div class="muted small">⛔ = ควรแก้ก่อนใส่ลงเกม · ⚠ = น่าสงสัย ลองดูอีกที · กดหัวข้อด้านบนเพื่อดูทีละชนิด · แก้คำแปลในตารางได้เลย บันทึกอัตโนมัติ</div>`}
       <div class="btn-row">
         ${nFix ? `<button class="btn primary" id="chkFix" title="ใส่โค้ดเกมกลับ (⟦1⟧ เป็น \\N[1], ＼N[1] เป็น \\N[1], โค้ดหัว/ท้ายประโยค), ลบ <<<12>>> และ \`\`\`, ใส่คำแปลแทน ⟦W1⟧ ของสมุดคำ, ลบ \\ ที่ไม่ใช่โค้ด">🔧 ซ่อมอัตโนมัติ (${nFix})</button>` : ""}
-        <button class="btn" id="chkOpen" title="แสดงเฉพาะข้อความเหล่านี้ในรายการหลัก แก้เองได้เลย">📝 แก้เองในรายการ (${cur.length})</button>
+        <button class="btn" id="chkOpen" title="แสดงเฉพาะข้อความเหล่านี้ในรายการหลัก (เห็นบริบทของฉาก)">📝 เปิดในรายการหลัก (${cur.length})</button>
         <button class="btn" id="chkRetr" title="ส่งข้อความเหล่านี้ไปแปลใหม่ (Google / AI / Claude) แปลทับของเดิม">🔁 แปลใหม่ (${cur.length})</button>
         <button class="btn" id="chkExport" title="Export ข้อความเหล่านี้ไปให้ AI แปลใหม่">⬇ Export</button>
         ${k && k.sev !== "bad" ? `<button class="btn" id="chkOkAll" title="ซ่อนคำเตือนของทุกข้อความในหัวข้อนี้ (ถ้าแก้คำแปลภายหลังจะตรวจใหม่)">👌 ไม่เป็นไรทั้งหมด</button>` : ""}
       </div>`;
+  };
+  const renderRows = () => {
+    const cur = sel();
     $("#chkList", body).innerHTML = !cur.length ? "" : `<table class="issues chk"><thead><tr><th>#</th><th>ต้นฉบับ</th><th>คำแปล</th><th>ปัญหา</th><th></th></tr></thead><tbody>
       ${cur.slice(0, st.shown).map((x) => `<tr data-id="${x.e.id}">
         <td class="muted small">${x.e.id}<br>${esc(S.groups[x.e.g].name)}${x.e.s ? " › " + esc(x.e.s) : ""}</td>
-        <td class="chk-txt">${hlCodes(x.e.o)}</td><td class="chk-txt">${hlCodes(x.e.tr)}</td>
-        <td class="small">${x.w.map((y) => `<div class="${y[0] === "bad" ? "warns bad" : "warns"}">${icon(y[0])} ${esc(y[1])}</div>`).join("")}</td>
-        <td class="nowrap"><button class="btn small" data-go="${x.e.id}">ไปดู</button><br><button class="btn small" data-ok="${x.e.id}" title="คำเตือนนี้ไม่เป็นไร ซ่อนไว้ (ถ้าแก้คำแปลภายหลังจะตรวจใหม่)">👌</button></td></tr>`).join("")}
+        <td class="chk-txt">${hlCodes(x.e.o)}</td><td class="trcell-chk"><textarea rows="1" spellcheck="false" title="แก้คำแปลได้ตรงนี้เลย บันทึกอัตโนมัติ (Ctrl+Enter = ช่องถัดไป)">${esc(x.e.tr)}</textarea></td>
+        <td class="small chk-w">${warnHtml(x)}</td>
+        <td class="nowrap"><button class="btn small" data-go="${x.e.id}">ไปดู</button><br><button class="btn small" data-hist="${x.e.id}" title="ดูคำแปลเวอร์ชันก่อน และกลับไปใช้ได้">🕘 ประวัติ</button><br><button class="btn small" data-ok="${x.e.id}" title="คำเตือนนี้ไม่เป็นไร ซ่อนไว้ (ถ้าแก้คำแปลภายหลังจะตรวจใหม่)">👌</button></td></tr>`).join("")}
       </tbody></table>${cur.length > st.shown ? `<button class="btn" id="chkMore">แสดงเพิ่ม (${cur.length - st.shown})</button>` : ""}`;
+    $$("#chkList textarea", body).forEach(autosize);
   };
+  // คำแปลเปลี่ยน (พิมพ์แก้ที่นี่ / กลับไปใช้อันเก่า / งานแปลเบื้องหลัง): ตรวจใหม่เฉพาะแถวนั้น แถวไม่หายไประหว่างแก้
+  let topT = 0;
+  const sync = (id, typing) => {
+    if (!body.isConnected) { S.chkSync = null; return; }
+    const x = res.find((r) => r.e.id === id);
+    if (!x) return;
+    x.w = checkEntry(x.e, st.fit);
+    const row = $(`#chkList tr[data-id="${id}"]`, body);
+    if (row) {
+      const ta = $("textarea", row);
+      if (!typing) ta.value = x.e.tr;
+      autosize(ta);
+      $(".chk-w", row).innerHTML = warnHtml(x);
+    }
+    clearTimeout(topT);
+    topT = setTimeout(() => { if (body.isConnected) renderTop(true); }, 300);
+  };
+  S.chkSync = sync;
+  body.addEventListener("input", (ev) => {
+    const ta = ev.target;
+    if (ta.tagName !== "TEXTAREA") return;
+    const e = S.entries[+ta.closest("tr").dataset.id];
+    e.tr = ta.value;
+    S.checkOk.delete(e.id);
+    const main = $(`#list .row[data-id="${e.id}"]`);
+    if (main) { const mt = $("textarea", main); mt.value = e.tr; mt.classList.toggle("done", !!e.tr.trim()); autosize(mt); showWarns(e, main); }
+    sync(e.id, true);
+    markDirty(e.id, e.tr);
+  });
+  body.addEventListener("keydown", (ev) => {
+    if (ev.target.tagName !== "TEXTAREA" || ev.key !== "Enter" || !ev.ctrlKey) return;
+    ev.preventDefault();
+    const tas = $$("#chkList textarea", body);
+    const nx = tas[tas.indexOf(ev.target) + 1];
+    if (nx) { nx.focus(); nx.scrollIntoView({ block: "center" }); }
+  });
   const ids = () => sel().map((x) => x.e.id);
   const setOk = async (list, on = true) => {
     try {
+      await flushSave();  // ให้โปรแกรมจำ "ไม่เป็นไร" กับคำแปลที่เพิ่งพิมพ์ ไม่ใช่อันเก่า
       const r = await api("/api/check_ok", { ids: list, on });
       S.checkOk = new Set(r.check_ok);
       run();
@@ -1356,6 +1460,7 @@ async function openCheck() {
     if (t.id === "chkUnhide") { ev.preventDefault(); await setOk([...S.checkOk], false); return; }
     if (t.dataset.k !== undefined) { st.kind = t.dataset.k; st.shown = 200; render(); return; }
     if (t.dataset.go) { closeModal(); gotoIssue({ first: +t.dataset.go }); return; }
+    if (t.dataset.hist) { openHistory(+t.dataset.hist); return; }
     if (t.dataset.ok) { await setOk([+t.dataset.ok]); return; }
     if (t.id === "chkMore") { st.shown += 300; render(); return; }
     if (t.id === "chkOkAll") { await setOk(ids()); return; }
@@ -1363,11 +1468,12 @@ async function openCheck() {
       t.disabled = true;
       const fx = sel().filter(fixable).map((x) => x.e.id);
       try {
+        await flushSave();
         const r = await api("/api/autofix", { ids: fx });
         applyChanged(r.changed || {});
         const n = Object.keys(r.changed || {}).length;
         run();
-        toast(`ซ่อมแล้ว ${n} ข้อความ` + (r.still.length ? ` · ยังมีโค้ดหาย ${r.still.length} ข้อความที่โปรแกรมเดาตำแหน่งไม่ได้ ให้แก้เอง (📝) หรือแปลใหม่ (🔁)` : ""), r.still.length ? "err" : "ok", 9000);
+        toast(`ซ่อมแล้ว ${n} ข้อความ` + (r.still.length ? ` · ยังมีโค้ดหาย ${r.still.length} ข้อความที่โปรแกรมเดาตำแหน่งไม่ได้ ให้แก้เองในตาราง หรือแปลใหม่ (🔁)` : ""), r.still.length ? "err" : "ok", 9000);
       } catch (er) { toast(er.message, "err"); t.disabled = false; }
       return;
     }
@@ -1434,7 +1540,7 @@ function doReplace() {
   const pool = $("#repScopeAll").checked ? S.entries : currentEntries();
   let n = 0;
   for (const e of pool) {
-    if (e.tr && e.tr.includes(f)) { e.tr = e.tr.split(f).join(w); S.dirty[e.id] = e.tr; n++; }
+    if (e.tr && e.tr.includes(f)) { e.tr = e.tr.split(f).join(w); S.dirty[e.id] = e.tr; S.dirtySrc[e.id] = "replace"; n++; }
   }
   $("#repInfo").textContent = `แทนที่ใน ${n} รายการ`;
   if (n) { flushSave(); renderList(); }
@@ -1516,7 +1622,8 @@ function openHelp() {
     <p>ลากโฟลเดอร์เกม RPG Maker MV/MZ มาวางในหน้าต่างนี้ หรือลากไปวางบนไฟล์ <code>RPGM_Translator.bat</code> หรือกด "เลือกโฟลเดอร์เกม"
     เกมที่แพ็กไว้ใน .exe ไฟล์เดียว ต้องแตกไฟล์ออกมาก่อน (ต้องมีโฟลเดอร์ <code>www\\data</code> หรือ <code>data</code>)</p>
     <h3>2. แปล / แก้คำแปล</h3>
-    <ul><li><b>🩺 ตรวจคำแปล</b> หาโค้ดเกมที่หาย (\\N[1] \\C[2] ...), ⟦1⟧ ค้าง, ขยะจาก AI, ภาษาญี่ปุ่นที่ยังเหลือ, ตัวเลขไม่ตรง ฯลฯ กด 🔧 ซ่อมอัตโนมัติ หรือ 🔁 แปลใหม่เฉพาะข้อความที่มีปัญหา</li><li>แท็บ <b>บทสนทนา / ฉาก</b> แบ่งตามแผนที่ และ event ในแผนที่ (กด ▶ เพื่อดู event ย่อย) รวมถึงเหตุการณ์ส่วนกลางและฉากต่อสู้</li>
+    <ul><li><b>🩺 ตรวจคำแปล</b> หาโค้ดเกมที่หาย (\\N[1] \\C[2] ...), ⟦1⟧ ค้าง, ขยะจาก AI, ภาษาญี่ปุ่นที่ยังเหลือ, ตัวเลขไม่ตรง ฯลฯ กด 🔧 ซ่อมอัตโนมัติ หรือ 🔁 แปลใหม่เฉพาะข้อความที่มีปัญหา หรือพิมพ์แก้ในตารางได้เลย</li>
+    <li><b>🕘 ประวัติ</b> (ที่หัวข้อความแต่ละอัน และในหน้าต่างตรวจคำแปล) ดูคำแปลเวอร์ชันก่อน พร้อมเวลาและที่มา กด ↩ เพื่อกลับไปใช้</li><li>แท็บ <b>บทสนทนา / ฉาก</b> แบ่งตามแผนที่ และ event ในแผนที่ (กด ▶ เพื่อดู event ย่อย) รวมถึงเหตุการณ์ส่วนกลางและฉากต่อสู้</li>
     <li>แท็บ <b>ข้อความอื่นๆ</b> แบ่งเป็นหมวด ตัวละคร อาชีพ สกิล ไอเท็ม อาวุธ ชุดเกราะ ศัตรู สถานะ ระบบ/เมนู ปลั๊กอิน</li>
     <li>พิมพ์คำแปลในช่องขวา บันทึกอัตโนมัติ · <code>Ctrl+Enter</code> หรือ <code>Alt+↓</code> ไปช่องถัดไป · ปุ่ม → คัดลอกต้นฉบับ</li>
     <li>ข้อความในกรอบสีม่วงคือโค้ดควบคุม ห้ามแปล (เช่น <code>\\C[2]</code> สี, <code>\\N[1]</code> ชื่อตัวละคร) ต้องคงไว้ในคำแปล ถ้าหายจะมีคำเตือนสีแดง</li>
@@ -1955,6 +2062,8 @@ function bindStatic() {
   $("#modalClose").onclick = closeModal;
   $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("#histBox")) { closeHistory(); return; }
+    if (e.key === "Escape" && e.target.closest && e.target.closest("#chkList textarea")) { e.target.blur(); return; }
     if (e.key === "Escape" && !$("#modal").classList.contains("hidden")) closeModal();
     if (e.key === "s" && e.ctrlKey) { e.preventDefault(); flushSave(); }
     if (e.key === "f" && e.ctrlKey && S.proj) { e.preventDefault(); $("#searchInput").focus(); }

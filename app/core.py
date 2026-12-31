@@ -13,6 +13,7 @@ import threading
 import time
 
 import fit
+import history
 import rpgmaker
 
 PROJECT_FILE = "translation_th.rpgmtr.json"
@@ -426,6 +427,8 @@ class Project:
         self.load_errors: list[str] = []
         self._extract()
         self._load()
+        self.history = history.History(os.path.join(self.app_dir, history.HISTORY_FILE),
+                                       {e["key"]: e["text"] for e in self.entries})
 
     # ------------------------------------------------------------ ดึงข้อความ
     @property
@@ -804,6 +807,8 @@ class Project:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(out, f, ensure_ascii=False, indent=0)
             os.replace(tmp, self.project_path)
+            if hasattr(self, "history"):    # ตอนเปิดเกม (_load) ยังไม่มีประวัติ
+                self.history.flush()
 
     def check_ok_ids(self) -> list[int]:
         """ข้อความที่ผู้ใช้บอกว่าคำเตือนไม่เป็นไร (ถ้าคำแปลเปลี่ยนหลังจากนั้น จะเตือนใหม่)"""
@@ -821,8 +826,8 @@ class Project:
                 else:
                     self.check_ok.pop(k, None)
 
-    def set_tr(self, changes: dict) -> int:
-        """changes: {id: คำแปล}"""
+    def set_tr(self, changes: dict, src="edit") -> int:
+        """changes: {id: คำแปล}  src: ที่มาของคำแปล (เก็บในประวัติ) เป็นข้อความเดียว หรือ {id: ที่มา}"""
         n = 0
         with self.lock:
             for sid, tr in changes.items():
@@ -832,6 +837,10 @@ class Project:
                 e = self.entries[i]
                 tr = (tr or "").replace("\r\n", "\n").replace("\r", "\n")
                 if tr.strip() == "":
+                    tr = ""
+                s = src if isinstance(src, str) else str(src.get(str(sid)) or "edit")
+                self.history.record(e["key"], self.tr.get(e["key"], ""), tr, s)
+                if not tr:
                     self.tr.pop(e["key"], None)
                 else:
                     self.tr[e["key"]] = tr
@@ -1082,7 +1091,7 @@ class Project:
                 skipped_same += 1
                 continue
             changed[i] = tr
-        self.set_tr(changed)
+        self.set_tr(changed, "import")
         self.save()
         return {"count": len(changed), "found": len(pairs), "same": skipped_same, "cut_off": cut_off,
                 "ids": sorted(pairs),
@@ -1108,7 +1117,7 @@ class Project:
                 e = self.by_key.get(loc_key(rel, ent["loc"]))
                 if e and t != e["text"]:
                     changed[e["id"]] = t
-        self.set_tr(changed)
+        self.set_tr(changed, "import")
         self.save()
         return {"count": len(changed), "changed": {str(k): v for k, v in changed.items()}}
 
