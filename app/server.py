@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import content
+import content as content_check
 import core
 import rpgmaker
 
@@ -22,7 +22,7 @@ UI_DIR = os.path.join(HERE, "ui")
 SETTINGS = os.path.join(TOOL_DIR, "settings.json")
 VERSION = "1.11.1"
 IS_WIN = os.name == "nt"
-CONTENT_CHECK = content.enabled()  # เวอร์ชันแยกที่มี 🛡 ตรวจเนื้อหา (มี edition.json)
+CONTENT_CHECK = content_check.enabled()  # เวอร์ชันแยกที่มี 🛡 ตรวจเนื้อหา (มี edition.json)
 
 STATE = {
     "project": None,        # core.Project
@@ -174,7 +174,7 @@ def job_repack_inner():
     p: core.Project = STATE["project"]
     rpg_repack.log = job_log
     rpg_repack.apply_translation = lambda *a, **k: None
-    rpg_repack.SKIP_COPY_EXT = (".bak", ".tmp", core.PROJECT_FILE, core.PROJECT_FILE + ".tmp", content.CONTENT_FILE)
+    rpg_repack.SKIP_COPY_EXT = (".bak", ".tmp", core.PROJECT_FILE, core.PROJECT_FILE + ".tmp", content_check.CONTENT_FILE)
     rpg_repack.repack(p.root)
     exe = find_th_exe(p) or rpg_repack.find_runtime_in_place(p.app_dir)
     check_thai_fix(exe)
@@ -586,7 +586,7 @@ class Handler(BaseHTTPRequestHandler):
             p = STATE["project"]
             pend = STATE.get("pending_open")
             STATE["pending_open"] = None
-            return self._json({"version": VERSION + (f" + 🛡 ตรวจเนื้อหา {content.CONTENT_VERSION}" if CONTENT_CHECK else ""), "mode": STATE["mode"], "recent": load_settings().get("recent", []),
+            return self._json({"version": VERSION + (f" + 🛡 ตรวจเนื้อหา {content_check.CONTENT_VERSION}" if CONTENT_CHECK else ""), "mode": STATE["mode"], "recent": load_settings().get("recent", []),
                                "auto_update": load_settings().get("auto_update", True),
                                "loaded": p is not None, "pending_open": pend})
         if path == "/api/project":
@@ -689,7 +689,7 @@ class Handler(BaseHTTPRequestHandler):
             if not b.get("force") and not s.get("auto_update", True):
                 return {"ok": False, "skip": True}
             if b.get("force") or "upd" not in STATE:
-                STATE["upd"] = updater.check(VERSION, content.CONTENT_VERSION if CONTENT_CHECK else None)
+                STATE["upd"] = updater.check(VERSION, content_check.CONTENT_VERSION if CONTENT_CHECK else None)
             return STATE["upd"]
         if path == "/api/update_download":
             import updater
@@ -755,12 +755,12 @@ class Handler(BaseHTTPRequestHandler):
             with p.lock:
                 chk = getattr(p, "content", None)
                 if chk is None:
-                    chk = p.content = content.Checker(p)
+                    chk = p.content = content_check.Checker(p)
             if path == "/api/content_report":
                 d = os.path.join(p.app_dir, "translation_export")
                 os.makedirs(d, exist_ok=True)
                 fp = os.path.join(d, "content_report.csv")
-                return {"count": chk.report(fp), "path": fp, "dir": d}
+                return {"count": chk.report(fp, b.get("ids")), "path": fp, "dir": d}
             if "cfg" in b:
                 chk.set_cfg(b["cfg"] or {})
             if "ok" in b:

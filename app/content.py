@@ -17,7 +17,7 @@ import core
 import fit
 from history import text_hash
 
-CONTENT_VERSION = "1.0.0"
+CONTENT_VERSION = "1.1.0"
 CONTENT_FILE = "translation_th.content.json"
 EDITION_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "edition.json")
 NEAR = 15   # คำบ่งบอกอายุ ต้องอยู่ห่างจากเนื้อหาทางเพศในฉากเดียวกันไม่เกินกี่ข้อความ
@@ -298,11 +298,12 @@ class Checker:
         return {"items": items, "hidden": hidden, "off": self.off, "words": self.words, "allow": self.allow,
                 "kinds": [{"id": k, "sev": s, "name": n, "tip": t} for k, s, n, t in KINDS]}
 
-    def report(self, path: str) -> int:
-        """บันทึกรายการที่พบเป็น .csv (เปิดใน Excel ได้)"""
+    def report(self, path: str, ids=None) -> int:
+        """บันทึกรายการที่พบ (หรือเฉพาะ ids) เป็น .csv (เปิดใน Excel ได้)"""
         names = {k[0]: k[2] for k in KINDS}
         gname = {g["id"]: g["name"] for g in self.p.groups}
-        items = self.scan()["items"]
+        want = None if ids is None else {int(i) for i in ids}
+        items = [x for x in self.scan()["items"] if want is None or x["id"] in want]
 
         def cell(s):    # กัน Excel มองข้อความเป็นสูตร
             return "'" + s if s.startswith(("=", "+", "-", "@", "\t", "\r")) else s

@@ -44,13 +44,14 @@ Content.changed = () => {
 
 async function openContent() {
   await flushSave();
-  const st = { kind: "", shown: 200 };
+  const st = { kind: "", f: "all", shown: 200 };
   const body = modal("🛡 ตรวจเนื้อหาสุ่มเสี่ยง", `<p class="muted">กำลังตรวจ...</p>`, "", true);
   try { await contentCall({}); } catch (e) { toast(e.message, "err"); closeModal(); return; }
   if (!body.isConnected) return;
   body.innerHTML = `
     <div class="muted small">ตรวจจากรายการคำทั้งในต้นฉบับและคำแปล ทำงานในเครื่อง ไม่ส่งข้อความออกไปไหน และไม่แก้ข้อความให้ · เนื้อหาที่สื่อเป็นนัยโดยไม่มีคำตรงๆ จะตรวจไม่เจอ</div>
-    <div id="ctKinds" class="chk-kinds" style="margin-top:8px"></div>
+    <div id="ctSeg" class="seg ct-seg"></div>
+    <div id="ctKinds" class="chk-kinds"></div>
     <div id="ctActs" class="chk-acts"></div>
     <details id="ctCfg" class="ct-cfg"><summary>⚙ เลือกชนิดที่ตรวจ / เพิ่มคำ / ยกเว้นคำ</summary>
       <div id="ctOff" class="opts"></div>
@@ -58,7 +59,10 @@ async function openContent() {
       <label>คำที่ไม่ต้องเตือน (บรรทัดละคำ)<textarea id="ctAllow" rows="4" spellcheck="false"></textarea></label></div>
       <button class="btn primary" id="ctSave">บันทึกแล้วตรวจใหม่</button></details>
     <div id="ctList"></div>`;
-  const sel = () => Content.res.items.filter((x) => !st.kind || x.hits.some((h) => h[0] === st.kind));
+  // ตัวกรอง: ทั้งหมด / ยังไม่แปล / แปลแล้ว (นับเฉพาะข้อความที่พบ)
+  const FILTERS = { all: ["ทั้งหมด", () => true], todo: ["ยังไม่แปล", (x) => !S.entries[x.id].tr], done: ["แปลแล้ว", (x) => !!S.entries[x.id].tr] };
+  const pool = () => Content.res.items.filter(FILTERS[st.f][1]);
+  const sel = () => pool().filter((x) => !st.kind || x.hits.some((h) => h[0] === st.kind));
   const fillCfg = () => {
     const r = Content.res;
     $("#ctOff", body).innerHTML = r.kinds.filter((k) => k.id !== "custom").map((k) => `<label title="${esc(k.tip)}"><input type="checkbox" data-kind="${k.id}" ${r.off.includes(k.id) ? "" : "checked"}> ${esc(k.name)}</label>`).join("");
@@ -66,17 +70,19 @@ async function openContent() {
     $("#ctAllow", body).value = r.allow.join("\n");
   };
   const render = () => {
-    const r = Content.res, cnt = {};
-    for (const x of r.items) for (const h of x.hits) cnt[h[0]] = (cnt[h[0]] || 0) + 1;
+    const r = Content.res, cnt = {}, items = pool();
+    $("#ctSeg", body).innerHTML = Object.entries(FILTERS).map(([k, [n, fn]]) => `<button data-f="${k}" class="${st.f === k ? "active" : ""}">${n} ${r.items.filter(fn).length}</button>`).join("");
+    for (const x of items) for (const h of x.hits) cnt[h[0]] = (cnt[h[0]] || 0) + 1;
     if (st.kind && !cnt[st.kind]) st.kind = "";
     const hidden = r.hidden.length ? ` <span class="muted small">(ซ่อนที่กด 👌 ไว้ ${r.hidden.length} ข้อความ · <a href="#" id="ctUnhide">แสดงอีกครั้ง</a>)</span>` : "";
     $("#ctKinds", body).innerHTML = (!r.items.length ? `<p class="ok-big">✅ ไม่พบคำสุ่มเสี่ยงตามรายการคำ</p>`
-      : `<button class="chip-k ${st.kind ? "" : "on"}" data-k="">ทั้งหมด <b>${r.items.length}</b></button>` + r.kinds.filter((k) => cnt[k.id]).map((k) =>
+      : !items.length ? `<p class="muted">ไม่มีข้อความที่พบในกลุ่ม "${FILTERS[st.f][0]}"</p>`
+      : `<button class="chip-k ${st.kind ? "" : "on"}" data-k="">ทุกชนิด <b>${items.length}</b></button>` + r.kinds.filter((k) => cnt[k.id]).map((k) =>
         `<button class="chip-k sev-${k.sev} ${st.kind === k.id ? "on" : ""}" data-k="${k.id}" title="${esc(k.tip)}">${k.sev === "bad" ? "⛔" : "⚠"} ${esc(k.name)} <b>${cnt[k.id]}</b></button>`).join("")) + hidden;
     const cur = sel();
     $("#ctActs", body).innerHTML = !cur.length ? "" : `<div class="muted small">${st.kind ? esc(Content.kinds[st.kind].tip) : "⛔ = เสี่ยงสูง ควรเปิดดูทุกข้อความ · ⚠ = ควรรู้ไว้ · กดหัวข้อด้านบนเพื่อดูทีละชนิด"}</div>
       <div class="btn-row"><button class="btn" id="ctOpen">📝 เปิดในรายการหลัก (${cur.length})</button>
-      <button class="btn" id="ctReport" title="บันทึกทุกข้อความที่พบเป็นไฟล์ .csv เปิดใน Excel ได้">📄 บันทึกรายงาน (${r.items.length})</button></div>`;
+      <button class="btn" id="ctReport" title="บันทึกข้อความที่แสดงอยู่เป็นไฟล์ .csv เปิดใน Excel ได้">📄 บันทึกรายงาน (${cur.length})</button></div>`;
     $("#ctList", body).innerHTML = !cur.length ? "" : `<table class="issues chk"><thead><tr><th>#</th><th>ต้นฉบับ</th><th>คำแปล</th><th>ที่พบ</th><th></th></tr></thead><tbody>
       ${cur.slice(0, st.shown).map((x) => { const e = S.entries[x.id]; return `<tr>
         <td class="muted small">${e.id}<br>${esc(S.groups[e.g].name)}${e.s ? " › " + esc(e.s) : ""}</td>
@@ -92,6 +98,7 @@ async function openContent() {
   body.addEventListener("click", async (ev) => {
     const t = ev.target.closest("button, a");
     if (!t) return;
+    if (t.dataset.f) { st.f = t.dataset.f; st.shown = 200; render(); return; }
     if (t.dataset.k !== undefined) { st.kind = t.dataset.k; st.shown = 200; render(); return; }
     if (t.dataset.go) { closeModal(); gotoIssue({ first: +t.dataset.go }); return; }
     if (t.dataset.ok) { await act({ ok: [+t.dataset.ok], on: true }); return; }
@@ -104,12 +111,12 @@ async function openContent() {
     if (t.id === "ctOpen") {
       const ids = sel().map((x) => x.id);
       closeModal();
-      showIdsView(ids, `🛡 เนื้อหาสุ่มเสี่ยง: ${st.kind ? Content.kinds[st.kind].name : "ทุกชนิด"}`);
+      showIdsView(ids, `🛡 เนื้อหาสุ่มเสี่ยง: ${st.kind ? Content.kinds[st.kind].name : "ทุกชนิด"}${st.f === "all" ? "" : ` (${FILTERS[st.f][0]})`}`);
       return;
     }
     if (t.id === "ctReport") {
       try {
-        const r = await api("/api/content_report", {});
+        const r = await api("/api/content_report", { ids: sel().map((x) => x.id) });
         toast(`บันทึกรายงาน ${r.count} ข้อความแล้วที่\n${r.path}`, "ok", 9000);
         api("/api/openpath", { path: r.dir }).catch(() => {});
       } catch (e) { toast(e.message, "err"); }
